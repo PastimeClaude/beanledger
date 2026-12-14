@@ -15,6 +15,7 @@ test('signing up shows the verify banner, and the emailed link clears it without
   // Straight after signup: signed-in top bar and the banner, without a reload.
   await expect(page).toHaveURL(/\/$/);
   await expect(page.locator('header .brand-link')).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Get started with Bean Ledger' })).toBeVisible();
   const banner = page.locator('.verify-banner');
   await expect(banner).toContainText(email);
 
