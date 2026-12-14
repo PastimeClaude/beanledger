@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import ProductPicker from './ProductPicker.svelte';
   import InfoPopover from './InfoPopover.svelte';
   import Bundles from './Bundles.svelte';
@@ -14,13 +15,15 @@
 
   let {
     onClose,
-    onUpdate
+    onUpdate,
+    initialTab = 'products'
   }: {
     onClose: () => void;
     onUpdate: () => void;
+    initialTab?: 'products' | 'groups' | 'aliases' | 'formats';
   } = $props();
 
-  let tab = $state<'products' | 'groups' | 'aliases' | 'formats' | 'duplicates' | 'bundles'>('products');
+  let tab = $state<'products' | 'groups' | 'aliases' | 'formats' | 'duplicates' | 'bundles'>(untrack(() => initialTab));
   let archived = $state(false);
   let products = $state<Product[]>([]);
   let groups = $state<RoastGroup[]>([]);

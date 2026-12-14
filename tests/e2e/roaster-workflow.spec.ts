@@ -23,7 +23,7 @@ test('roaster journey: catalog → custom CSV → roast → inventory → archiv
     await page.getByLabel('Password',{exact:true}).fill(TEST_USER.password);
     await page.getByRole('button',{name:'Log in',exact:true}).click();
     await expect(page.getByRole('button',{name:/Start New Roast Day/})).toBeVisible();
-    await page.getByRole('button',{name:/Settings/}).click();
+    await page.getByRole('button',{name:'Settings',exact:true}).click();
     await page.getByPlaceholder('Name (e.g., Sivetz 30)').fill('standard');
     await page.getByPlaceholder('Batch size',{exact:true}).fill('20');
     await page.getByRole('button',{name:'Add',exact:true}).click();

@@ -128,6 +128,29 @@ changes. Stop those before migrating, and verify a database backup and restore
 before applying migrations in production. The runner does not repair any schema
 changes left unrecorded by an earlier failed migration.
 
+## Getting started
+
+Roasteries with no roast days automatically see a five-step setup guide after
+signing up or signing in. It links to Settings, Catalog, CSV Formats, and creating
+a roast day. Closing or completing it saves dismissal per user and roastery in
+that browser. Use **Getting started** on the dashboard to reopen it anytime,
+including after a roast day has been created. No database migration is needed.
+
+## Screenshot gallery
+
+Run `pnpm screenshots` to capture desktop and mobile views using Playwright and
+an isolated, disposable Docker PostgreSQL database. The suite creates a
+fictional roastery and writes the gallery to `artifacts/screenshot-site/`.
+It covers the main routes, the getting-started walkthrough, and key planner,
+catalog and account screens. It does not connect to production data.
+
+The **Publish screenshot gallery** GitHub Actions workflow runs manually and
+publishes that generated gallery under `/screenshots/` on GitHub Pages, preserving
+the existing design gallery. GitHub lists a manually
+triggered workflow after its workflow file exists on the default branch. Review
+the screenshots before publishing; the site is public. Only the whitelisted
+screenshots and gallery HTML are included in the generated Pages artifact.
+
 ## Recent Updates
 
 ### 2026-03-21
