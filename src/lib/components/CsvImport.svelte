@@ -815,8 +815,8 @@
 
   .format-warning {
     background: var(--bg-accent);
-    border: 1px solid #d4c49c;
-    color: #8b6914;
+    border: 1px solid var(--warn-border);
+    color: var(--warn-text);
     padding: 0.75rem 1rem;
     border-radius: 0;
     margin-bottom: 1rem;
@@ -946,15 +946,15 @@
   }
 
   .stat.success {
-    background: #d4e4d0;
-    color: #3d5a3c;
-    border-color: #a8c4a2;
+    background: var(--ok-fill);
+    color: var(--ok-text);
+    border-color: var(--ok-border);
   }
 
   .stat.warning {
     background: var(--bg-accent);
-    color: #8b6914;
-    border-color: #d4c49c;
+    color: var(--warn-text);
+    border-color: var(--warn-border);
   }
 
   .stat.error {
@@ -1012,13 +1012,13 @@
   }
 
   .badge.success {
-    background: #d4e4d0;
-    color: #3d5a3c;
+    background: var(--ok-fill);
+    color: var(--ok-text);
   }
 
   .badge.warning {
     background: var(--bg-accent);
-    color: #8b6914;
+    color: var(--warn-text);
   }
 
   .badge.error {
@@ -1040,7 +1040,7 @@
 
   .unmatched-section {
     background: var(--bg-accent);
-    border: 1px solid #d4c49c;
+    border: 1px solid var(--warn-border);
     border-radius: 0;
     padding: 1rem;
     margin-bottom: 1rem;
@@ -1049,7 +1049,7 @@
   .unmatched-section h4 {
     margin: 0 0 0.5rem 0;
     font-size: 1rem;
-    color: #8b6914;
+    color: var(--warn-text);
     font-weight: 600;
   }
 
@@ -1182,13 +1182,13 @@
 
   .btn-cancel:hover {
     background: var(--border-subtle);
-    border-color: #b8b4a0;
+    border-color: var(--text-muted);
   }
 
   .add-form {
     margin-top: 0.75rem;
     padding-top: 0.75rem;
-    border-top: 1px solid #eee;
+    border-top: 1px solid var(--border);
   }
 
   .form-row {
@@ -1204,7 +1204,7 @@
     gap: 0.25rem;
     font-size: 0.85rem;
     font-weight: 600;
-    color: #555;
+    color: var(--text-muted);
   }
 
   .weight-input,

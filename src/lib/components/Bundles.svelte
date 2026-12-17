@@ -441,7 +441,7 @@
   .kicker { font-size: 10px; text-transform: uppercase; letter-spacing: .12em; color: var(--text-muted); margin-bottom: 4px; }
   button, input, select { font: inherit; font-size: 13px; color: var(--text); background: var(--bg-raised); border: 1px solid var(--border); border-radius: 0; padding: 8px 12px; min-height: 40px; max-width: 100%; }
   button { cursor: pointer; } button:hover:not(:disabled) { border-color: var(--text); } button:disabled { opacity: .5; cursor: not-allowed; }
-  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--text-inverse); font-weight: 700; }
   button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
   button.dashed { border-style: dashed; border-color: var(--text-muted); background: none; }
   button.link { border: 0; background: none; padding: 0; min-height: 0; color: var(--accent); text-decoration: underline; font-size: 12px; justify-self: start; }
@@ -456,7 +456,7 @@
   .folder-tabs button + button { border-left: 1px solid var(--text); }
   .folder-tabs button[aria-pressed='true'] { background: var(--text); color: var(--bg); }
   button.danger { border-color: var(--danger); color: var(--danger); }
-  button.danger-fill { border-color: var(--danger); background: var(--danger); color: #fff; font-weight: 700; }
+  button.danger-fill { border-color: var(--danger); background: var(--danger); color: var(--text-inverse); font-weight: 700; }
   .impact { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--border); font-size: 12px; }
   .list-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
   .bundle-card { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; padding: 12px 14px; background: none; }

@@ -118,6 +118,11 @@
     color: var(--info-text);
     font-size: 0.9rem;
   }
+  .verify-banner button:hover {
+    background: var(--info-text);
+    border-color: var(--info-text);
+    color: var(--info-bg);
+  }
   .verify-banner button {
     background: none;
     border: 1px solid currentColor;
@@ -177,6 +182,17 @@
     --muted-green: #55534D;
     --muted-green-hover: #5a6250;
 
+    /* Entered / confirmed values */
+    --ok-bg: #e8f4e8;
+    --ok-fill: #d4e4d0;
+    --ok-border: #7ba37b;
+    --ok-text: #3d5a3c;
+    --ok-label: #4f7a4f;
+
+    /* Caution text */
+    --warn-text: #6B500C;
+    --warn-border: #d4c49c;
+
     color-scheme: light;
   }
 
@@ -216,6 +232,20 @@
 
     --muted-green: #8a9180;
     --muted-green-hover: #9ca395;
+
+    --ok-bg: #1C2E20;
+    --ok-fill: #1E3A25;
+    --ok-border: #4E7A57;
+    --ok-text: #8BC896;
+    --ok-label: #8BC896;
+    --warn-text: #E0B860;
+    --warn-border: #6B5A30;
+    --field-bg: #2A2A27;
+    --field-border: #7A776F;
+    --field-placeholder: #9C998F;
+    --field-disabled-bg: #222220;
+    --field-disabled-border: #4A4843;
+    --field-disabled-text: #8E8B83;
 
     color-scheme: dark;
   }
@@ -257,6 +287,20 @@
 
       --muted-green: #8a9180;
       --muted-green-hover: #9ca395;
+
+      --ok-bg: #1C2E20;
+      --ok-fill: #1E3A25;
+      --ok-border: #4E7A57;
+      --ok-text: #8BC896;
+      --ok-label: #8BC896;
+      --warn-text: #E0B860;
+      --warn-border: #6B5A30;
+      --field-bg: #2A2A27;
+      --field-border: #7A776F;
+      --field-placeholder: #9C998F;
+      --field-disabled-bg: #222220;
+      --field-disabled-border: #4A4843;
+      --field-disabled-text: #8E8B83;
 
       color-scheme: dark;
     }
@@ -403,6 +447,36 @@
   }
   :global([data-theme="dark"] select:not([multiple])) { background-image: url('/images/ui/chevron-on-dark.svg') !important; }
   :global(input), :global(textarea), :global(button) { border-radius: 0; }
+
+  /* Dark mode fields: a lifted fill and a visible border so every entry box reads against cards. */
+  :global(:root[data-theme="dark"] :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="hidden"]), select, textarea)) {
+    background-color: var(--field-bg);
+    border-color: var(--field-border);
+    color: var(--text);
+  }
+  :global(:root[data-theme="dark"] :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="hidden"]), select, textarea)::placeholder) { color: var(--field-placeholder); opacity: 1; }
+  :global(:root[data-theme="dark"] :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="hidden"]), select, textarea):focus) { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 1px; }
+  :global(:root[data-theme="dark"] :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="hidden"]), select, textarea):disabled) {
+    background-color: var(--field-disabled-bg);
+    border-color: var(--field-disabled-border);
+    border-style: dashed;
+    color: var(--field-disabled-text);
+  }
+  @media (prefers-color-scheme: dark) {
+    :global(:root:not([data-theme="light"]) :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="hidden"]), select, textarea)) {
+      background-color: var(--field-bg);
+      border-color: var(--field-border);
+      color: var(--text);
+    }
+    :global(:root:not([data-theme="light"]) :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="hidden"]), select, textarea)::placeholder) { color: var(--field-placeholder); opacity: 1; }
+    :global(:root:not([data-theme="light"]) :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="hidden"]), select, textarea):focus) { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 1px; }
+    :global(:root:not([data-theme="light"]) :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="hidden"]), select, textarea):disabled) {
+      background-color: var(--field-disabled-bg);
+      border-color: var(--field-disabled-border);
+      border-style: dashed;
+      color: var(--field-disabled-text);
+    }
+}
   :global(input[type="checkbox"]), :global(input[type="radio"]) {
     appearance: none;
     -webkit-appearance: none;

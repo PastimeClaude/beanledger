@@ -195,8 +195,8 @@
   }
 
   .leftover-item.manual-entry {
-    background: #e8f4e8;
-    border-color: #7ba37b;
+    background: var(--ok-bg);
+    border-color: var(--ok-border);
   }
 
   .component-item {
@@ -208,7 +208,7 @@
   }
 
   .component-item.manual-entry .component-label {
-    color: #4f7a4f;
+    color: var(--ok-label);
   }
 
   .branch {
@@ -262,7 +262,7 @@
     justify-content: center;
     width: 18px;
     height: 18px;
-    background: #7ba37b;
+    background: var(--ok-text);
     color: var(--bg);
     border-radius: 50%;
     font-size: 12px;
@@ -335,7 +335,7 @@
   .confirm-button {
     padding: 7px 14px;
     background: var(--accent);
-    border: 1px solid #a08239;
+    border: 1px solid var(--accent);
     border-radius: 0;
     color: var(--bg);
     font-size: 12px;
@@ -345,6 +345,7 @@
   }
 
   .confirm-button:hover {
-    background: #a08239;
+    background: var(--accent-hover);
+    border-color: var(--accent-hover);
   }
 </style>

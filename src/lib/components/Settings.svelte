@@ -515,7 +515,7 @@
     padding: 4px 8px;
     border: 1px solid var(--border);
     border-radius: 0;
-    background: #fff;
+    background: var(--bg-raised);
     font-size: 12px;
     font-weight: 600;
     color: var(--text);
@@ -543,7 +543,7 @@
   }
 
   .delete-button:hover {
-    background: #a34a38;
+    background: var(--danger-hover);
   }
 
   .add-batch-type {
