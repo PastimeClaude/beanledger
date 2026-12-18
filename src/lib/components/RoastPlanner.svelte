@@ -563,7 +563,7 @@
     background: var(--accent);
     border: 1px solid var(--accent);
     border-radius: 0;
-    color: #FFFFFF;
+    color: var(--text-inverse);
     font-size: 13px;
     font-weight: 700;
     cursor: pointer;

@@ -173,21 +173,21 @@
   }
 
   .success-message {
-    background: #efe;
-    color: #363;
+    background: var(--ok-bg);
+    color: var(--ok-text);
     padding: 12px 16px;
     border-radius: 0;
     margin-bottom: 20px;
-    border: 1px solid #9d9;
+    border: 1px solid var(--ok-border);
   }
 
   .error-message {
-    background: #fee;
-    color: #c33;
+    background: var(--danger-bg);
+    color: var(--danger);
     padding: 12px 16px;
     border-radius: 0;
     margin-bottom: 20px;
-    border: 1px solid #faa;
+    border: 1px solid var(--danger-border);
   }
 
   form {
@@ -280,6 +280,6 @@
   }
 
   .cancel-button:hover {
-    background: #ccc8b3;
+    background: var(--border);
   }
 </style>

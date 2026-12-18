@@ -409,7 +409,7 @@
     min-height: 40px;
     padding: 9px 14px;
     background: var(--accent);
-    color: #FFFFFF;
+    color: var(--text-inverse);
     border: 1px solid var(--accent);
     border-radius: 0;
     cursor: pointer;
