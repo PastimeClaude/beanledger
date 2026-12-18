@@ -57,7 +57,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       [
         optionalId(body) ?? newId('prod'),
         name,
-        requireNumber(body, 'lbs', { min: 0.001, max: 1000 }),
+        requireNumber(body, 'lbs', { min: 0, max: 1000 }),
         groupId,
         optionalBoolean(body, 'active', true),
         optionalDate(body, 'created_at') ?? today(),
@@ -96,7 +96,7 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
       [
         requireId(body),
         requireString(body, 'name'),
-        requireNumber(body, 'lbs', { min: 0.001, max: 1000 }),
+        requireNumber(body, 'lbs', { min: 0, max: 1000 }),
         groupId,
         optionalBoolean(body, 'active', true),
         tenantId, choice?.mode ?? null, choice?.id ?? null, body.include_in_pick_list===undefined ? null : optionalBoolean(body,'include_in_pick_list',true)

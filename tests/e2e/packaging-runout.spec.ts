@@ -43,12 +43,13 @@ test('packaging shows weeks left and a runout date, red under the low stock warn
   const row = page.locator('tr', { hasText: 'Kraft retail' });
   await expect(row.locator('td.weeks-left')).not.toHaveClass(/short/);
   await expect(page.locator('tr', { hasText: 'Sample tin' })).toContainText('No use yet');
-  await warning.fill('20');
+  // Weeks left counts from the real today, so use a warning long enough to catch it.
+  await warning.fill('52');
   await warning.press('Tab');
   await expect(row.locator('td.weeks-left')).toHaveClass(/short/);
   await expect(page.locator('.low-stock-note')).toContainText('Kraft retail');
   await page.screenshot({ path: info.outputPath('packaging-runout.png'), fullPage: true });
-  expect((await (await api.get('/api/packaging')).json()).low_stock_weeks).toBe(20);
+  expect((await (await api.get('/api/packaging')).json()).low_stock_weeks).toBe(52);
 
   // Reports uses the same warning.
   await page.goto('/planner?date=2026-12-01');
@@ -58,4 +59,58 @@ test('packaging shows weeks left and a runout date, red under the low stock warn
   await expect(reportRow.locator('td.weeks-left')).toHaveClass(/shortage/);
   await expect(page.locator('th.weeks-left')).toHaveText('Weeks left');
   await page.screenshot({ path: info.outputPath('reports-runout.png'), fullPage: true });
+});
+
+test('edit changes only the count on hand, on open and finished roast days', async ({ page }, info) => {
+  expect((await page.request.post('/api/auth/login', { data: TEST_USER })).ok()).toBe(true);
+  const api = page.request;
+  await api.post('/api/batch-overrides', { data: { batch_type: 'standard', weight_lbs: 20 } });
+  const group = await (await api.post('/api/groups', { data: { label: 'Guji', batch_type: 'standard', type: 'single_origin', roast_loss_pct: 15 } })).json();
+  const bag = await (await api.post('/api/packaging', { data: { label: 'Black retail', size_value: 10, size_unit: 'oz', on_hand_count: 40 } })).json();
+  const product = await (await api.post('/api/products', { data: { name: 'Guji 10oz', lbs: 0.625, group_id: group.id, packaging_mode: 'tracked', packaging_type_id: bag.id } })).json();
+  const done = '2026-12-02';
+  await api.post('/api/orders', { data: { product_id: product.id, qty: 6, production_date: done } });
+  await api.post('/api/production-days', { data: { production_date: done, status: 'active' } });
+  expect((await api.patch(`/api/production-days/${done}`, { data: { status: 'completed' } })).status()).toBe(200);
+  const open = '2026-12-09';
+  await api.post('/api/orders', { data: { product_id: product.id, qty: 4, production_date: open } });
+
+  // Open day: the preview shows projected stock after the order sheet.
+  await page.goto(`/planner?date=${open}`);
+  await page.waitForLoadState('networkidle');
+  await page.getByRole('button', { name: /^Packaging/ }).click();
+  const row = page.locator('tr', { hasText: 'Black retail' }).first();
+  await expect(row.getByRole('spinbutton')).toHaveCount(0);
+  await expect(row).toContainText('34');
+  await row.getByRole('button', { name: /Edit count for Black retail/ }).click();
+  const count = page.getByLabel('Count on hand', { exact: true });
+  await expect(count).toHaveValue('34');
+  const save = page.getByRole('button', { name: 'Save count' });
+  for (const invalid of ['', '-1', '1.5']) {
+    await count.fill(invalid);
+    await expect(save).toBeDisabled();
+    await expect(page.locator('.edit-preview')).toContainText('34 → 34 on hand');
+  }
+  await count.fill('240');
+  await expect(page.locator('.edit-preview')).toContainText('34 → 240 on hand · projected 236');
+  await page.screenshot({ path: info.outputPath('edit-count-open.png'), fullPage: true });
+  await page.getByRole('button', { name: 'Save count' }).click();
+  await expect(page.locator('.saved-note')).toContainText('Black retail 10 oz updated. On hand is now 240.');
+  await expect(page.getByLabel('Count on hand', { exact: true })).toHaveCount(0);
+  const after = (await (await api.get('/api/packaging')).json()).packaging.find((p: { id: string }) => p.id === bag.id);
+  expect([after.on_hand_count, after.label, after.size_grams]).toEqual([240, 'Black retail', bag.size_grams]);
+
+  // Finished day: edit is still there and its history stays put.
+  await page.goto(`/planner?date=${done}`);
+  await page.waitForLoadState('networkidle');
+  await page.getByRole('button', { name: /^Packaging/ }).click();
+  const doneRow = page.locator('tr', { hasText: 'Black retail' }).first();
+  await expect(doneRow).toContainText('40');
+  await doneRow.getByRole('button', { name: /Edit count for Black retail/ }).click();
+  await count.fill('0');
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(page.locator('.saved-note')).toContainText('On hand is now 0.');
+  const history = (await (await api.get(`/api/packaging?date=${done}`)).json()).packaging.find((p: { id: string }) => p.id === bag.id);
+  expect([history.starting_count, history.filled_count, history.ending_count, history.on_hand_count]).toEqual([40, 6, 34, 0]);
 });

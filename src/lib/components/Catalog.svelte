@@ -106,7 +106,8 @@
   let excludeFromPickList = $state(false);
   let productFormId = $state('');
   let productFormName = $state('');
-  let productFormLbs = $state(0);
+  // null until a weight is typed. 0 is a real weight (a non-coffee item, an add-on).
+  let productFormLbs = $state<number | null>(null);
   let productFormGroupId = $state('');
 
   // Filtered lists based on search
@@ -394,7 +395,7 @@
     productPackaging = ''; productError = '';
     productFormId = '';
     productFormName = '';
-    productFormLbs = 0;
+    productFormLbs = null;
     productFormGroupId = '';
     showProductForm = true;
   }
@@ -1095,10 +1096,11 @@
           <label>Weight ({unitLabel($units)})</label>
           <input
             type="number"
-            value={productFormLbs ? toUnits(productFormLbs, $units).toFixed(4).replace(/\.?0+$/, '') : ''}
+            value={productFormLbs === null ? '' : toUnits(productFormLbs, $units).toFixed(4).replace(/\.?0+$/, '') || '0'}
             oninput={(e) => {
-              const lbs = parseWeight(e.currentTarget.value, $units);
-              productFormLbs = isFinite(lbs) ? lbs : 0;
+              const raw = e.currentTarget.value.trim();
+              const lbs = raw === '' ? NaN : parseWeight(raw, $units);
+              productFormLbs = isFinite(lbs) && lbs >= 0 ? lbs : null;
             }}
             step="0.01"
             min="0"
@@ -1125,7 +1127,7 @@
         <button
           class="save-button"
           onclick={saveProduct}
-          disabled={!productFormName || !productFormLbs || !productFormGroupId || !productPackaging}
+          disabled={!productFormName || productFormLbs === null || !productFormGroupId || !productPackaging}
         >
           {editingProduct ? 'Update' : 'Create'}
         </button>
