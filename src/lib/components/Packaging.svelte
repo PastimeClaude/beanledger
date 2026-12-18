@@ -85,21 +85,23 @@
   // One row at a time opens a count editor under it. Only the count on hand
   // changes here: bag type and size stay as they were set up.
   let editingId = $state<string | null>(null);
-  let editCount = $state('');
+  let editCount = $state<number | null | undefined>(null);
+  const validCount = $derived(
+    editCount != null && Number.isInteger(editCount) && editCount >= 0 ? editCount : null
+  );
   let savedMessage = $state('');
 
   function openEditor(item: PackagingType) {
     if (editingId === item.id) { editingId = null; return; }
     editingId = item.id;
-    editCount = String(item.on_hand_count);
+    editCount = item.on_hand_count;
     savedMessage = '';
     error = '';
   }
 
   /** What the row would show after saving, so the roaster sees the effect first. */
   function previewFor(item: PackagingType) {
-    const count = Number(editCount);
-    const next = Number.isInteger(count) && count >= 0 ? count : item.on_hand_count;
+    const next = validCount ?? item.on_hand_count;
     const open = dayStatus === 'completed' ? 0 : Math.max(0, Number(item.required_count ?? 0) - Number(item.filled_count ?? 0));
     const projected = next - open;
     const weeks = item.weekly_use ? Math.floor((Math.max(0, projected) / item.weekly_use) * 10) / 10 : null;
@@ -107,7 +109,8 @@
   }
 
   async function saveEdit(item: PackagingType) {
-    const count = Number(editCount);
+    const count = validCount;
+    if (loading || count === null || count === item.on_hand_count) return;
     draftCounts[item.id] = count;
     if (await saveCount(item)) {
       savedMessage = `${item.label} ${formatPackageSizeGrams(item.size_grams, $units)} updated. On hand is now ${count}.`;
@@ -293,12 +296,12 @@
                       <form class="count-editor" onsubmit={(e) => { e.preventDefault(); saveEdit(item); }}>
                         <label>
                           <span>Count on hand</span>
-                          <input type="number" min="0" step="1" bind:value={editCount} onwheel={(e) => e.currentTarget.blur()} />
+                          <input type="number" min="0" step="1" required bind:value={editCount} onwheel={(e) => e.currentTarget.blur()} />
                         </label>
                         <p class="edit-preview" aria-live="polite">{item.on_hand_count} → <b>{preview.next}</b> on hand{#if dayStatus !== 'completed' && productionDate}{' · '}projected {preview.projected}{/if}{#if preview.weeks !== null}{' · '}{preview.weeks} weeks left{/if}</p>
                         <div class="edit-actions">
                           <button type="button" class="secondary-button" onclick={() => (editingId = null)}>Cancel</button>
-                          <button type="submit" class="primary-button" disabled={loading || !Number.isInteger(Number(editCount)) || Number(editCount) < 0 || Number(editCount) === item.on_hand_count}>Save count</button>
+                          <button type="submit" class="primary-button" disabled={loading || validCount === null || validCount === item.on_hand_count}>Save count</button>
                         </div>
                       </form>
                     </td>

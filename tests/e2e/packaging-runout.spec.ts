@@ -85,6 +85,12 @@ test('edit changes only the count on hand, on open and finished roast days', asy
   await row.getByRole('button', { name: /Edit count for Black retail/ }).click();
   const count = page.getByLabel('Count on hand', { exact: true });
   await expect(count).toHaveValue('34');
+  const save = page.getByRole('button', { name: 'Save count' });
+  for (const invalid of ['', '-1', '1.5']) {
+    await count.fill(invalid);
+    await expect(save).toBeDisabled();
+    await expect(page.locator('.edit-preview')).toContainText('34 → 34 on hand');
+  }
   await count.fill('240');
   await expect(page.locator('.edit-preview')).toContainText('34 → 240 on hand · projected 236');
   await page.screenshot({ path: info.outputPath('edit-count-open.png'), fullPage: true });
@@ -101,9 +107,10 @@ test('edit changes only the count on hand, on open and finished roast days', asy
   const doneRow = page.locator('tr', { hasText: 'Black retail' }).first();
   await expect(doneRow).toContainText('40');
   await doneRow.getByRole('button', { name: /Edit count for Black retail/ }).click();
-  await page.getByLabel('Count on hand', { exact: true }).fill('200');
-  await page.getByRole('button', { name: 'Save count' }).click();
-  await expect(page.locator('.saved-note')).toContainText('On hand is now 200.');
+  await count.fill('0');
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(page.locator('.saved-note')).toContainText('On hand is now 0.');
   const history = (await (await api.get(`/api/packaging?date=${done}`)).json()).packaging.find((p: { id: string }) => p.id === bag.id);
-  expect([history.starting_count, history.filled_count, history.ending_count, history.on_hand_count]).toEqual([40, 6, 34, 200]);
+  expect([history.starting_count, history.filled_count, history.ending_count, history.on_hand_count]).toEqual([40, 6, 34, 0]);
 });
