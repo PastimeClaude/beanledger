@@ -111,12 +111,16 @@ export async function pickProduct(page: import('@playwright/test').Page, label: 
 }
 
 /** Create a bundle through the New bundle dialog. */
-export async function createBundle(page: import('@playwright/test').Page, opts: { name: string; start?: string; cadence?: 'Weekly' | 'Every 2 weeks' | 'Monthly'; fixed?: boolean; packs?: boolean }) {
+export async function createBundle(page: import('@playwright/test').Page, opts: { name: string; line?: string; slots?: number; start?: string; cadence?: 'Weekly' | 'Every 2 weeks' | 'Monthly'; fixed?: boolean; packs?: boolean }) {
   await page.getByRole('button', { name: '+ New bundle', exact: true }).first().click();
   const dialog = page.getByRole('dialog', { name: 'New bundle' });
-  await dialog.getByLabel('Name (must match the order line)').fill(opts.name);
+  await dialog.getByLabel('Bundle name').fill(opts.name);
+  await dialog.getByLabel('Order line name').fill(opts.line ?? opts.name);
   if (opts.fixed) await dialog.getByRole('button', { name: 'Fixed', exact: true }).click();
   if (opts.packs) await dialog.getByRole('button', { name: 'Packs', exact: true }).click();
+  // Most specs fill three slots; a new bundle starts with one unless told.
+  const slots = opts.slots ?? 3;
+  await dialog.getByRole('button', { name: new RegExp(`^${slots} (bags?|coffees?)$`) }).click();
   if (!opts.fixed) {
     if (opts.cadence) await dialog.getByRole('button', { name: opts.cadence, exact: true }).click();
     if (opts.start) await dialog.getByLabel('First cycle starts').fill(opts.start);

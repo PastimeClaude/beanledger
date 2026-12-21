@@ -98,7 +98,7 @@ export interface PackagingType {
   starting_count?: number | null;
   filled_count?: number;
   ending_count?: number | null;
-  /** Runout at the last 8 weeks' pace, from projected stock. */
+  /** Runout at the last 4 weeks' pace, from projected stock. */
   weekly_use?: number | null;
   weeks_left?: number | null;
   runout_date?: string | null;

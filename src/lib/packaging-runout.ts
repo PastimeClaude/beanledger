@@ -1,5 +1,5 @@
 /** Weeks of history used to average how many bags are filled each week. */
-export const RUNOUT_WINDOW_WEEKS = 8;
+export const RUNOUT_WINDOW_WEEKS = 4;
 export const DEFAULT_LOW_STOCK_WEEKS = 2;
 
 export interface Runout {
@@ -21,7 +21,7 @@ function addDays(iso: string, days: number): string {
  * How long a bag lasts at its recent pace.
  * @param stock     bags left after the open orders (projected)
  * @param filled    bags filled on completed roast days inside the window
- * @param weeks     weeks of history the window actually covers (1 to 8)
+ * @param weeks     weeks of history the window actually covers (1 to 4)
  * @param today     ISO date the projection starts from
  */
 export function packagingRunout(stock: number, filled: number, weeks: number, today: string): Runout {

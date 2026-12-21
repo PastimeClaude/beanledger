@@ -21,13 +21,19 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     const schedule = readSchedule(body, contentsMode);
     try {
       return await withTransaction(async client => {
-        const result = await client.query(`INSERT INTO bundles (id,tenant_id,name,contents_mode,quantity_mode,schedule_start,schedule_interval,schedule_unit)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`, [newId('bundle'), tenantId, requireString(body, 'name'),
+        const name = requireString(body, 'name');
+        // The order line name is what imports match on. Older callers that
+        // send only a name keep matching on it.
+        const lineName = body.order_line_name === undefined ? name : requireString(body, 'order_line_name');
+        const conflict = await nameConflict(client, tenantId, name, lineName, null);
+        if (conflict) return json({ error: conflict }, { status: 409 });
+        const result = await client.query(`INSERT INTO bundles (id,tenant_id,name,order_line_name,slot_count,contents_mode,quantity_mode,schedule_start,schedule_interval,schedule_unit)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`, [newId('bundle'), tenantId, name, lineName, readSlotCount(body),
           contentsMode, requireEnum(body, 'quantity_mode', ['bags','packs']), ...schedule]);
         return json(result.rows[0], { status: 201 });
       });
     } catch (err) {
-      if ((err as {code?:string}).code === '23505') return json({error:'A bundle already uses that import name.'},{status:409});
+      if ((err as {code?:string}).code === '23505') return json({error:'Another bundle already uses that name or order line name.'},{status:409});
       throw err;
     }
   });
@@ -42,18 +48,20 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
       const result = await client.query('SELECT *, schedule_start::text FROM bundles WHERE id=$1 AND tenant_id=$2 FOR UPDATE', [requireId(body), tenantId]);
       const bundle = result.rows[0];
       if (!bundle) return json({error:'Bundle not found'}, {status:404});
-      if (body.name !== undefined) {
-        // Renaming changes which order line the bundle matches from now on;
+      const settings = ['name','order_line_name','slot_count','schedule_start'].some(k => body[k] !== undefined);
+      if (settings) {
+        // A new order line name changes what the bundle matches from now on;
         // lines already imported keep their snapshot.
-        const name = requireString(body,'name');
-        const taken = await client.query('SELECT 1 FROM bundles WHERE tenant_id=$1 AND lower(btrim(name))=lower(btrim($2)) AND id<>$3', [tenantId,name,bundle.id]);
-        if (taken.rows.length) return json({error:'A bundle already uses that import name.'},{status:409});
-        await client.query('UPDATE bundles SET name=$3 WHERE id=$1 AND tenant_id=$2', [bundle.id,tenantId,name]);
-        if (body.schedule_start === undefined) return json({success:true});
-      }
-      if (body.schedule_start !== undefined) {
-        const schedule=readSchedule(body,bundle.contents_mode);
-        await client.query('UPDATE bundles SET schedule_start=$3,schedule_interval=$4,schedule_unit=$5 WHERE id=$1 AND tenant_id=$2',[bundle.id,tenantId,...schedule]);
+        const name = body.name === undefined ? bundle.name : requireString(body,'name');
+        const lineName = body.order_line_name === undefined ? bundle.order_line_name : requireString(body,'order_line_name');
+        const conflict = await nameConflict(client, tenantId, name, lineName, bundle.id);
+        if (conflict) return json({error:conflict},{status:409});
+        const slots = body.slot_count === undefined ? bundle.slot_count : readSlotCount(body);
+        await client.query('UPDATE bundles SET name=$3, order_line_name=$4, slot_count=$5 WHERE id=$1 AND tenant_id=$2', [bundle.id,tenantId,name,lineName,slots]);
+        if (body.schedule_start !== undefined) {
+          const schedule=readSchedule(body,bundle.contents_mode);
+          await client.query('UPDATE bundles SET schedule_start=$3,schedule_interval=$4,schedule_unit=$5 WHERE id=$1 AND tenant_id=$2',[bundle.id,tenantId,...schedule]);
+        }
         return json({success:true});
       }
       if (body.active !== undefined) {
@@ -78,7 +86,8 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
       const latest = await client.query(`SELECT id FROM bundle_revisions WHERE bundle_id=$1 AND tenant_id=$2
         AND cycle_start IS NOT DISTINCT FROM $3::date ORDER BY created_at DESC,id DESC LIMIT 1`, [bundle.id,tenantId,cycle]);
       if ((body.base_revision_id ?? null) !== (latest.rows[0]?.id ?? null)) return json({error:'This lineup changed. Reload it before saving.'},{status:409});
-      if (!Array.isArray(body.components) || body.components.length < 1 || body.components.length > 20) throw new ValidationError('Choose between 1 and 20 components.');
+      const maxSlots = bundle.quantity_mode === 'bags' ? MAX_BAG_SLOTS : 20;
+      if (!Array.isArray(body.components) || body.components.length < 1 || body.components.length > maxSlots) throw new ValidationError(`Choose between 1 and ${maxSlots} components.`);
       const components: BundleComponent[] = [];
       for (const item of body.components) {
         if (!item || typeof item !== 'object') throw new ValidationError('Invalid component.');
@@ -100,6 +109,22 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
     });
   });
 };
+
+/** A bags bundle holds at most this many slots. */
+const MAX_BAG_SLOTS = 5;
+
+function readSlotCount(body: Record<string, unknown>): number {
+  return body.slot_count === undefined ? 1 : requireNumber(body, 'slot_count', { integer: true, min: 1, max: MAX_BAG_SLOTS });
+}
+
+/** Bundle names and order line names are each unique, ignoring case and outer spaces. */
+async function nameConflict(client: { query: (sql: string, params: unknown[]) => Promise<{ rows: unknown[] }> }, tenantId: string, name: string, lineName: string, id: string | null): Promise<string | null> {
+  const nameTaken = await client.query('SELECT 1 FROM bundles WHERE tenant_id=$1 AND lower(btrim(name))=lower(btrim($2)) AND id IS DISTINCT FROM $3', [tenantId, name, id]);
+  if (nameTaken.rows.length) return 'Another bundle already has that name.';
+  const lineTaken = await client.query('SELECT 1 FROM bundles WHERE tenant_id=$1 AND lower(btrim(order_line_name))=lower(btrim($2)) AND id IS DISTINCT FROM $3', [tenantId, lineName, id]);
+  if (lineTaken.rows.length) return 'Another bundle already matches that order line name.';
+  return null;
+}
 
 function readSchedule(body:Record<string,unknown>, mode:string): [string|null,number|null,string|null] {
   if(body.schedule_start===undefined && body.schedule_interval===undefined && body.schedule_unit===undefined) return [null,null,null];

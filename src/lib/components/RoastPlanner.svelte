@@ -149,8 +149,11 @@
     products.filter((p) => p.active && groups.some((g) => g.id === p.group_id && g.active))
   );
 
+  // Archived groups leave the plan, leftover or not. One only comes back if
+  // orders for this day still point at it, so those orders aren't hidden.
+  const groupsWithOrders = $derived(new Set(orders.map((o) => products.find((p) => p.id === o.product_id)?.group_id)));
   const plan = $derived(
-    groups.map((g) => ({
+    groups.filter((g) => g.active || groupsWithOrders.has(g.id)).map((g) => ({
       ...g,
       calc: calcGroup(g, orders, products, leftovers[g.id] ?? 0, batchOverrides, componentLeftovers(g.id, leftovers))
     })).sort((a, b) => {
@@ -358,6 +361,7 @@
                 <button class="group-toggle" aria-expanded={expandedGroups.has(group.id)} aria-controls="details-{group.id}" onclick={() => toggleGroup(group.id)}>
                   <span aria-hidden="true">{expandedGroups.has(group.id) ? '▾' : '▸'}</span> {group.label}
                   <small>{entries.length} order{entries.length === 1 ? '' : 's'}</small>
+                  {#if !group.active}<span class="flag-tag outline">Archived group</span>{/if}
                   {#if entries.some((e) => e.order.bundle_archived)}<span class="flag-tag outline">Archived bundle</span>{/if}
                 </button>
               {:else}{group.label}<small>No orders</small>{/if}

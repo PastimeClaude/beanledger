@@ -79,7 +79,7 @@ export const GET: RequestHandler = async ({ url, locals }) => {
         FROM packaging_types pt LEFT JOIN required r ON r.packaging_type_id = pt.id
         LEFT JOIN usage u ON u.packaging_type_id = pt.id
         WHERE pt.tenant_id = $1 AND (pt.active OR u.packaging_type_id IS NOT NULL)
-        ORDER BY pt.size_grams`, params);
+        ORDER BY pt.size_grams, lower(pt.label), pt.id`, params);
     const untracked = includeOrders ? await query<UntrackedPackagingRequirement>(`
       SELECT p.size_grams, SUM(o.qty)::integer AS required_count
       FROM orders o JOIN product_packaging p ON p.product_id = o.product_id AND p.tenant_id = o.tenant_id
@@ -88,7 +88,7 @@ export const GET: RequestHandler = async ({ url, locals }) => {
         AND ($3::date IS NULL OR o.production_date <= $3) AND pd.status IS DISTINCT FROM 'completed'
         AND p.packaging_type_id IS NULL AND p.packaging_mode <> 'untracked'
       GROUP BY p.size_grams ORDER BY p.size_grams`, params) : { rows: [] };
-    // Runout: bags filled on completed days over the last 8 weeks, from the
+    // Runout: bags filled on completed days over the last 4 weeks, from the
     // viewer's today. A newer account averages over the history it has.
     const today = paramDate(url.searchParams.get('today') ?? new Date().toISOString().slice(0, 10), 'today');
     const pace = await query<{ packaging_type_id: string; filled: number; first_date: string | null }>(`

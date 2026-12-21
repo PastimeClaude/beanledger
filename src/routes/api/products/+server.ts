@@ -89,7 +89,7 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
     }
     const result = await query(
       `UPDATE products
-       SET include_in_pick_list = COALESCE($9,include_in_pick_list), name = $2, lbs = $3, group_id = $4, active = $5, packaging_mode = COALESCE($7, packaging_mode),
+       SET include_in_pick_list = COALESCE($9,include_in_pick_list), name = $2, lbs = $3, group_id = $4, active = $5, archived_with_group = (archived_with_group AND NOT $5), packaging_mode = COALESCE($7, packaging_mode),
            packaging_type_id = CASE WHEN $7::text IS NULL THEN packaging_type_id ELSE $8::uuid END, updated_at = CURRENT_TIMESTAMP
        WHERE id = $1 AND tenant_id = $6
        RETURNING *`,
@@ -118,7 +118,7 @@ export const DELETE: RequestHandler = async ({ url, locals }) => {
         [id, tenantId]
       );
       if (exists.rows.length === 0) return 'not-found' as const;
-      await client.query('UPDATE products SET active = false, updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND tenant_id = $2', [id, tenantId]);
+      await client.query('UPDATE products SET active = false, archived_with_group = false, updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND tenant_id = $2', [id, tenantId]);
       return 'archived' as const;
     });
     if (outcome === 'not-found') return json({ error: 'Product not found' }, { status: 404 });
