@@ -105,6 +105,15 @@ test('archiving a group archives its products, restoring brings them back, and t
   expect(byId(danche.product.id).active).toBe(false);
   expect(byId(kiamugumo.product.id).active).toBe(false);
 
+  // An archived group cannot acquire active products via restore, reassignment or creation.
+  const restore = await api.put('/api/products', { data: { ...byId(danche.product.id), active: true } });
+  expect(restore.status()).toBe(409);
+  expect((await restore.json()).error).toContain('Restore the roast group');
+  const move = await api.put('/api/products', { data: { ...kenya.product, group_id: danche.group.id } });
+  expect(move.status()).toBe(409);
+  const create = await api.post('/api/products', { data: { name: 'New bag', group_id: danche.group.id, lbs: 1, packaging_mode: 'untracked' } });
+  expect(create.status()).toBe(409);
+
   await api.post('/api/production-days', { data: { production_date: date, status: 'active' } });
   await page.goto(`/planner?date=${date}`);
   await page.waitForLoadState('networkidle');
