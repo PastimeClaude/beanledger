@@ -63,7 +63,8 @@ test('the bundle name is separate from the order line name imports match on', as
   expect((await api.post('/api/bundles', { data: { name: 'Other', order_line_name: ' coffee subscription - 2 week', contents_mode: 'fixed', quantity_mode: 'bags' } })).status()).toBe(409);
 
   const date = '2026-12-22';
-  const preview = await (await api.post('/api/orders/import', { data: { csvText: 'Name,Qty\nCoffee Subscription - 2 Week,1\nPastime Subscription,1', productionDate: date, formatId: format.id } })).json();
+  const input = { csvText: 'Name,Qty\nCoffee Subscription - 2 Week,1\nPastime Subscription,1', productionDate: date, formatId: format.id };
+  const preview = await (await api.post('/api/orders/import', { data: input })).json();
   expect(preview.bundleLines).toHaveLength(1);
   expect(preview.bundleLines[0]).toMatchObject({ name: 'Pastime Subscription', source_name: 'Coffee Subscription - 2 Week' });
   // The display name alone no longer matches.
@@ -79,6 +80,15 @@ test('the bundle name is separate from the order line name imports match on', as
   await dialog.getByLabel('Order line name').fill('Coffee Subscription');
   await dialog.getByRole('button', { name: 'Save changes', exact: true }).click();
   await expect(page.getByText('matches order line “Coffee Subscription”')).toBeVisible();
+
+  // The only bundle in the original preview no longer matches the CSV.
+  const stale = await api.post('/api/orders/import', {
+    data: { ...input, confirm: true, bundlePreviewToken: preview.bundlePreviewToken }
+  });
+  expect(stale.status()).toBe(409);
+  expect((await stale.json()).error).toContain('Preview again');
+  expect((await (await api.get(`/api/imports?date=${date}`)).json()).imports).toEqual([]);
+  expect(await (await api.get(`/api/orders?date=${date}`)).json()).toEqual([]);
 });
 
 test('archiving a group archives its products, restoring brings them back, and the roast plan drops it', async ({ page }) => {

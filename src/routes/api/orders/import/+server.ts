@@ -99,7 +99,11 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       const response = {matches,unmatched,total:matches.length,nameChanges,bundleLines,bundleErrors,bundlePreviewToken,skippedBundles};
       if (body.confirm !== true) return json(response);
       if (bundleErrors.length) throw new ValidationError('Resolve every bundle issue and preview again before importing.');
-      if ((bundleLines.length || skippedBundles.length) && body.bundlePreviewToken !== bundlePreviewToken) return json({error:'Bundle contents or import input changed. Preview again before importing.'},{status:409});
+      // A rename can remove the last bundle match between preview and confirmation.
+      const checkPreview = body.bundlePreviewToken !== undefined || bundleLines.length > 0 || skippedBundles.length > 0;
+      if (checkPreview && body.bundlePreviewToken !== bundlePreviewToken) {
+        return json({ error: 'Bundle contents or import input changed. Preview again before importing.' }, { status: 409 });
+      }
       const importId = newId('import');
       const matched = plainMatches.filter(m=>m.matchedProduct);
       const created = matched.length + expandedMatches.length;
