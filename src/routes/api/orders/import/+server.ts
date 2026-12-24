@@ -6,7 +6,7 @@ import { parseOrderCsv, matchProducts, type CsvRow, type MatchResult } from '$li
 import { parseWithConfigDetails, type NameChange } from '$lib/csv/formats/generic';
 import { newId } from '$lib/server/ids';
 import { loadBundles } from '$lib/server/bundles';
-import { bundleNameKey, revisionFor, expandBundle, type BundleSnapshot } from '$lib/bundles';
+import { bundleNameKey, bundleLineName, revisionFor, expandBundle, type BundleSnapshot } from '$lib/bundles';
 import { handle, readBody, requireString, requireDate, optionalId, optionalString, ValidationError } from '$lib/server/validate';
 import type { Product, ImportAlias, CsvFormat } from '$lib/types';
 
@@ -57,9 +57,9 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       const bundleLines: BundleSnapshot[] = [];
       const skippedBundles: {record:number;name:string}[] = [];
       const bundleErrors: {record:number; name:string; error:string}[] = [];
-      const bundleNames = new Set(bundles.map(b=>bundleNameKey(b.name)));
+      const bundleNames = new Set(bundles.map(b=>bundleNameKey(bundleLineName(b))));
       for (const row of sourceRecords) {
-        const bundle = bundles.find(b=>bundleNameKey(b.name)===bundleNameKey(row.cleaned));
+        const bundle = bundles.find(b=>bundleNameKey(bundleLineName(b))===bundleNameKey(row.cleaned));
         if (!bundle) continue;
         if (bundleHandling === 'components') { skippedBundles.push({record:row.record,name:row.cleaned}); continue; }
         try {
@@ -99,7 +99,11 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       const response = {matches,unmatched,total:matches.length,nameChanges,bundleLines,bundleErrors,bundlePreviewToken,skippedBundles};
       if (body.confirm !== true) return json(response);
       if (bundleErrors.length) throw new ValidationError('Resolve every bundle issue and preview again before importing.');
-      if ((bundleLines.length || skippedBundles.length) && body.bundlePreviewToken !== bundlePreviewToken) return json({error:'Bundle contents or import input changed. Preview again before importing.'},{status:409});
+      // A rename can remove the last bundle match between preview and confirmation.
+      const checkPreview = body.bundlePreviewToken !== undefined || bundleLines.length > 0 || skippedBundles.length > 0;
+      if (checkPreview && body.bundlePreviewToken !== bundlePreviewToken) {
+        return json({ error: 'Bundle contents or import input changed. Preview again before importing.' }, { status: 409 });
+      }
       const importId = newId('import');
       const matched = plainMatches.filter(m=>m.matchedProduct);
       const created = matched.length + expandedMatches.length;

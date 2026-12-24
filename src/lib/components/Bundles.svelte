@@ -1,7 +1,7 @@
 <script lang="ts">
   import ProductPicker from './ProductPicker.svelte';
   import { onMount } from 'svelte';
-  import { cycleLabel, latestLineups, lineupWindow, planningWindows, type Bundle, type BundleRevision } from '$lib/bundles';
+  import { bundleLineName, cycleLabel, latestLineups, lineupWindow, planningWindows, type Bundle, type BundleRevision } from '$lib/bundles';
   import type { Product, RoastGroup } from '$lib/types';
   import { formatPackageSize } from '$lib/calc';
   import { units } from '$lib/stores/units';
@@ -26,9 +26,12 @@
     { key: 'm1', label: 'Monthly', interval: 1, unit: 'months' }
   ] as const;
   type CadenceKey = typeof CADENCES[number]['key'];
-  type Draft = { name:string; mode:'fixed'|'rotating'; qty:'bags'|'packs'; cadence:CadenceKey|''; start:string };
+  type Draft = { name:string; line:string; slots:number; mode:'fixed'|'rotating'; qty:'bags'|'packs'; cadence:CadenceKey|''; start:string };
+  /** Slot limits: a bags bundle holds at most 5, a packs bundle 20. The picker offers 1 to 5 either way. */
+  const SLOT_CHOICES = [1,2,3,4,5];
+  const maxSlots = (qty: 'bags'|'packs') => qty==='bags' ? 5 : 20;
   let editor = $state<null|'new'|'edit'>(null);
-  let draft = $state<Draft>({ name:'', mode:'rotating', qty:'bags', cadence:'w2', start:new Date().toISOString().slice(0,10) });
+  let draft = $state<Draft>({ name:'', line:'', slots:1, mode:'rotating', qty:'bags', cadence:'w2', start:new Date().toISOString().slice(0,10) });
   let adjustDates = $state(false);
   let error = $state('');
   let message = $state('');
@@ -101,7 +104,7 @@
       : 'Fixed contents',
     `${slots.length} slot${slots.length===1?'':'s'}`,
     `qty means ${bundle.quantity_mode}`,
-    `matches order line “${bundle.name}”`
+    `matches order line “${bundleLineName(bundle)}”`
   ].join(' · ') : '');
   const planning = $derived(bundle && bundle.contents_mode==='rotating' ? planningWindows(bundle,today) : null);
   const viewingSaved = $derived(!!bundle && bundle.contents_mode==='rotating' && window!=='current' && window!=='next');
@@ -113,15 +116,15 @@
     return last ? `Used ${span(last.w.from,last.w.to)}` : 'Not used before';
   }
   function openNew() {
-    draft = { name:'', mode:'rotating', qty:'bags', cadence:'w2', start:today };
+    draft = { name:'', line:'', slots:1, mode:'rotating', qty:'bags', cadence:'w2', start:today };
     editor='new'; error='';
   }
   function openEdit() {
     if(!bundle) return;
-    draft = { name:bundle.name, mode:bundle.contents_mode, qty:bundle.quantity_mode, cadence:bundle.contents_mode==='rotating' ? (cadenceOf(bundle) || '') : '', start:bundle.schedule_start ?? today };
+    draft = { name:bundle.name, line:bundleLineName(bundle), slots:bundle.slot_count ?? 1, mode:bundle.contents_mode, qty:bundle.quantity_mode, cadence:bundle.contents_mode==='rotating' ? (cadenceOf(bundle) || '') : '', start:bundle.schedule_start ?? today };
     editor='edit'; error='';
   }
-  const draftReady = $derived(!!draft.name.trim() && (draft.mode!=='rotating' || ((!!draft.cadence && !!draft.start) || (editor==='edit' && !draft.cadence))));
+  const draftReady = $derived(!!draft.name.trim() && !!draft.line.trim() && (draft.mode!=='rotating' || ((!!draft.cadence && !!draft.start) || (editor==='edit' && !draft.cadence))));
   async function submitEditor() {
     if(!draftReady) return;
     const cadence = CADENCES.find(c=>c.key===draft.cadence);
@@ -130,11 +133,13 @@
     busy=true; error='';
     try {
       if (editor==='new') {
-        const created=await api('/api/bundles',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:draft.name.trim(),contents_mode:draft.mode,quantity_mode:draft.qty,...schedule})});
+        const created=await api('/api/bundles',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:draft.name.trim(),order_line_name:draft.line.trim(),slot_count:draft.slots,contents_mode:draft.mode,quantity_mode:draft.qty,...schedule})});
         selected=created.id;
       } else if (bundle) {
         const changes: Record<string,unknown> = {id:bundle.id};
         if (draft.name.trim()!==bundle.name) changes.name=draft.name.trim();
+        if (draft.line.trim()!==bundleLineName(bundle)) changes.order_line_name=draft.line.trim();
+        if (draft.slots!==(bundle.slot_count ?? 1)) changes.slot_count=draft.slots;
         const sameSchedule = bundle.schedule_start===draft.start && cadenceOf(bundle)===draft.cadence;
         if (bundle.contents_mode==='rotating' && cadence && !sameSchedule) Object.assign(changes,schedule);
         if (Object.keys(changes).length>1) await api('/api/bundles',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(changes)});
@@ -174,7 +179,7 @@
     dateFrom=rev?.date_from ?? defaults?.from ?? key;
     dateTo=rev?.date_to ?? defaults?.to ?? cycleLabel(dateFrom).slice(-10);
     baseRevision=rev?.id??null;
-    slots=rev ? rev.components.map(c=>({product_id:c.product_id,quantity:c.quantity})) : Array.from({length:3},()=>({product_id:'',quantity:1}));
+    slots=rev ? rev.components.map(c=>({product_id:c.product_id,quantity:c.quantity})) : Array.from({length:chosen?.slot_count ?? 1},()=>({product_id:'',quantity:1}));
     message='';
   }
   async function save() {
@@ -326,10 +331,10 @@
           {/each}
         </div>
         <div class="actions">
-          <button class="dashed" onclick={()=>slots=[...slots,{product_id:'',quantity:1}]} disabled={busy || slots.length>=20}>+ Add slot</button>
+          <button class="dashed" onclick={()=>slots=[...slots,{product_id:'',quantity:1}]} disabled={busy || slots.length>=maxSlots(bundle.quantity_mode)}>+ Add slot</button>
           <button class="primary" onclick={save} disabled={busy || !bundle.active || slots.some(s=>!s.product_id)}>Save contents</button>
         </div>
-        {#if bundle.quantity_mode==='bags'}<p class="muted small">Order quantity is the number of bags: qty 2 fills slots 1 and 2. Each order needs its own CSV line. Quantities above the slot count are flagged, never wrapped.</p>{:else}<p class="muted small">Every pack gets all {slots.length} slots. Order quantity multiplies each one.</p>{/if}
+        {#if bundle.quantity_mode==='bags'}<p class="muted small">Order quantity is the number of bags: qty 2 fills slots 1 and 2. Each order needs its own CSV line. Quantities above the slot count are flagged, never wrapped. A bags bundle holds up to 5 slots.</p>{:else}<p class="muted small">Every pack gets all {slots.length} slots. Order quantity multiplies each one.</p>{/if}
 
         {#if bundle.contents_mode === 'rotating'}
           <h4>Past lineups</h4>
@@ -405,7 +410,8 @@
         <div class="dialog-head"><h3 id="bundle-editor-title">{editor==='new'?'New bundle':'Edit bundle'}</h3><button class="icon" aria-label="Close" onclick={()=>editor=null}>×</button></div>
         <form class="dialog-body" onsubmit={(e)=>{e.preventDefault();submitEditor();}}>
           {#if error}<p class="alert" role="alert">{error}</p>{/if}
-          <label>Name (must match the order line)<input required maxlength="200" bind:value={draft.name} placeholder="Exactly as it appears on the order" /></label>
+          <label>Bundle name<input required maxlength="200" bind:value={draft.name} placeholder="What your team calls it" /><span class="hint">Shows on the roast plan, pick list and reports.</span></label>
+          <label>Order line name<input required maxlength="200" bind:value={draft.line} placeholder="Exactly as it appears on the order" /><span class="hint">Imports match on this. Capitals and extra spaces don't matter.</span></label>
           <fieldset><legend>Contents</legend>
             {#if editor==='new'}
               <div class="seg"><button type="button" aria-pressed={draft.mode==='rotating'} onclick={()=>draft.mode='rotating'}>Rotating</button><button type="button" aria-pressed={draft.mode==='fixed'} onclick={()=>draft.mode='fixed'}>Fixed</button></div>
@@ -423,6 +429,10 @@
               <div class="seg"><button type="button" aria-pressed={draft.qty==='bags'} onclick={()=>draft.qty='bags'}>Bags</button><button type="button" aria-pressed={draft.qty==='packs'} onclick={()=>draft.qty='packs'}>Packs</button></div>
               <p class="muted small">{draft.qty==='bags'?'Qty 2 fills slots 1 and 2.':'Every pack gets every slot.'}</p>
             {:else}<p class="muted small">{draft.qty==='bags'?'Bags':'Packs'}. Create a new bundle to change this.</p>{/if}
+          </fieldset>
+          <fieldset class="slot-count"><legend>{draft.qty==='bags'?'Bags per order':'Coffees per pack'}</legend>
+            <div class="count-seg">{#each SLOT_CHOICES as n}<button type="button" aria-pressed={draft.slots===n} aria-label="{n} {draft.qty==='bags' ? (n===1?'bag':'bags') : (n===1?'coffee':'coffees')}" onclick={()=>draft.slots=n}>{n}</button>{/each}</div>
+            <p class="muted small">{editor==='edit' ? `New lineups start with ${draft.slots} slot${draft.slots===1?'':'s'}. Saved lineups keep theirs.` : draft.slots===1 ? 'Starts with 1 slot.' : `Starts with ${draft.slots} slots.${draft.qty==='bags' ? ` An order for qty ${draft.slots} gets one bag of each.` : ''}`}</p>
           </fieldset>
           {#if editor==='edit'}<p class="muted small">Saved lineups and imported orders keep their dates and coffees. New cycles follow these settings.</p>{/if}
           <div class="dialog-foot"><button type="button" onclick={()=>editor=null}>Cancel</button><button class="primary" disabled={busy || !draftReady}>{editor==='new'?'Create bundle':'Save changes'}</button></div>
@@ -512,5 +522,10 @@
   .seg button { border: 0; } .seg button + button { border-left: 1px solid var(--text); }
   .seg button[aria-pressed='true'], .chips button[aria-pressed='true'] { background: var(--text); color: var(--bg); }
   .chips { display: flex; gap: 8px; flex-wrap: wrap; } .chips button { border-color: var(--text); }
+  .count-seg { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); border: 1px solid var(--text); }
+  .count-seg button { border: 0; min-height: 44px; font-weight: 700; font-size: 15px; }
+  .count-seg button + button { border-left: 1px solid var(--text); }
+  .count-seg button[aria-pressed='true'] { background: var(--text); color: var(--bg); }
+  .hint { font-size: 12px; color: var(--text-muted); text-transform: none; letter-spacing: 0; }
   .dialog-foot { display: flex; justify-content: flex-end; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border); }
 </style>

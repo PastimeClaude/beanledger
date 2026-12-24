@@ -70,28 +70,49 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
     const body = await readBody(request);
     const type = requireEnum(body, 'type', GROUP_TYPES);
     const [method, components] = blendFields(body, type);
-    const result = await query(
+    const id = requireId(body);
+    const active = optionalBoolean(body, 'active', true);
+    return withTransaction(async (client) => {
+    const before = await client.query('SELECT active FROM roast_groups WHERE id = $1 AND tenant_id = $2 FOR UPDATE', [id, locals.tenant!.id]);
+    if (!before.rows[0]) return json({ error: 'Group not found' }, { status: 404 });
+    if (before.rows[0].active && !active) await archiveProducts(client, id, locals.tenant!.id);
+    if (!before.rows[0].active && active) await restoreProducts(client, id, locals.tenant!.id);
+    const result = await client.query(
       `UPDATE roast_groups
        SET label = $2, batch_type = $3, roast_loss_pct = $4,
            type = $5, components = $6, active = $7, blend_method = $9, updated_at = CURRENT_TIMESTAMP
        WHERE id = $1 AND tenant_id = $8
        RETURNING *`,
       [
-        requireId(body),
+        id,
         requireString(body, 'label'),
         requireString(body, 'batch_type', 64),
         requireNumber(body, 'roast_loss_pct', { min: 0, max: 50 }),
         type,
         components,
-        optionalBoolean(body, 'active', true),
+        active,
         locals.tenant!.id,
         method
       ]
     );
-    if (!result.rows[0]) return json({ error: 'Group not found' }, { status: 404 });
     return json(result.rows[0]);
+    });
   });
 };
+
+type Client = { query: (sql: string, params: unknown[]) => Promise<unknown> };
+
+/** Archive a group's active products, marked so a restore brings back only these. */
+async function archiveProducts(client: Client, groupId: string, tenantId: string) {
+  await client.query(`UPDATE products SET active = false, archived_with_group = true, updated_at = CURRENT_TIMESTAMP
+    WHERE group_id = $1 AND tenant_id = $2 AND active`, [groupId, tenantId]);
+}
+
+/** Bring back the products that were archived along with the group. */
+async function restoreProducts(client: Client, groupId: string, tenantId: string) {
+  await client.query(`UPDATE products SET active = true, archived_with_group = false, updated_at = CURRENT_TIMESTAMP
+    WHERE group_id = $1 AND tenant_id = $2 AND archived_with_group`, [groupId, tenantId]);
+}
 
 export const DELETE: RequestHandler = async ({ url, locals }) => {
   if (!locals.tenant) return json({ error: 'Unauthorized' }, { status: 401 });
@@ -105,7 +126,7 @@ export const DELETE: RequestHandler = async ({ url, locals }) => {
       );
       if (exists.rows.length === 0) return 'not-found' as const;
 
-      await client.query('UPDATE products SET active = false, updated_at = CURRENT_TIMESTAMP WHERE group_id = $1 AND tenant_id = $2', [id, tenantId]);
+      await archiveProducts(client, id, tenantId);
       await client.query('UPDATE roast_groups SET active = false, updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND tenant_id = $2', [id, tenantId]);
       return 'archived' as const;
     });

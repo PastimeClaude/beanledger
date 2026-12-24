@@ -188,7 +188,7 @@ test('edit bundle renames, refuses a taken name and changes cadence without touc
   await expect(page.getByText(/Rotating, every 2 weeks, started/)).toBeVisible();
   await page.getByRole('button',{name:'Edit bundle',exact:true}).click();
   const dialog=page.getByRole('dialog',{name:'Edit bundle'});
-  await dialog.getByLabel('Name (must match the order line)').fill('Origin club 2');
+  await dialog.getByLabel('Bundle name').fill('Origin club 2');
   await dialog.getByRole('button',{name:'Monthly',exact:true}).click();
   await dialog.getByRole('button',{name:'Save changes',exact:true}).click();
   await expect(dialog).toHaveCount(0);
@@ -217,7 +217,7 @@ test('renaming custom and legacy bundles preserves their schedules', async ({pag
     await page.getByRole('button',{name:'Bundles',exact:true}).click();
     await page.getByRole('button',{name:new RegExp(name+'.*slots|'+name+'.*lineup')}).click();
     await page.getByRole('button',{name:'Edit bundle',exact:true}).click();
-    await page.getByLabel('Name (must match the order line)').fill(name+' renamed');
+    await page.getByLabel('Bundle name').fill(name+' renamed');
     await page.getByRole('button',{name:'Save changes',exact:true}).click();
     await expect(page.getByRole('status')).toContainText('Bundle saved');
     const after=(await (await api.get('/api/bundles')).json()).bundles.find((b:{id:string})=>b.id===before.id);

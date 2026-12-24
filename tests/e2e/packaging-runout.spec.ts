@@ -32,7 +32,8 @@ test('packaging shows weeks left and a runout date, red under the low stock warn
 
   expect((await api.patch('/api/packaging', { data: { low_stock_weeks: 60 } })).status()).toBe(400);
 
-  // The warning is set on the Packaging screen.
+  // Match the API forecast date in the browser's local time, including Reports.
+  await page.clock.setFixedTime(new Date(2026, 10, 30, 12));
   await page.goto('/planner?date=2026-12-01');
   await page.waitForLoadState('networkidle');
   await page.getByRole('button', { name: /^Packaging/ }).click();
@@ -43,13 +44,13 @@ test('packaging shows weeks left and a runout date, red under the low stock warn
   const row = page.locator('tr', { hasText: 'Kraft retail' });
   await expect(row.locator('td.weeks-left')).not.toHaveClass(/short/);
   await expect(page.locator('tr', { hasText: 'Sample tin' })).toContainText('No use yet');
-  // Weeks left counts from the real today, so use a warning long enough to catch it.
-  await warning.fill('52');
+  // The projected supply is 10 weeks.
+  await warning.fill('11');
   await warning.press('Tab');
   await expect(row.locator('td.weeks-left')).toHaveClass(/short/);
   await expect(page.locator('.low-stock-note')).toContainText('Kraft retail');
   await page.screenshot({ path: info.outputPath('packaging-runout.png'), fullPage: true });
-  expect((await (await api.get('/api/packaging')).json()).low_stock_weeks).toBe(52);
+  expect((await (await api.get('/api/packaging')).json()).low_stock_weeks).toBe(11);
 
   // Reports uses the same warning.
   await page.goto('/planner?date=2026-12-01');

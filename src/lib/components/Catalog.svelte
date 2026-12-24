@@ -617,7 +617,7 @@
           <button class="tab" class:active={!archived} onclick={() => { archived = false; selectedProductIds = new Set(); selectedGroupIds = new Set(); }}>Active</button>
           <button class="tab" class:active={archived} onclick={() => { archived = true; selectedProductIds = new Set(); selectedGroupIds = new Set(); }}>Archived</button>
         </div>
-        {#if archived}<p>Archived items remain in reports and existing orders. Restore a group first, then restore the products you need.</p>{/if}
+        {#if archived}<p>Archived items remain in reports and existing orders. Restoring a group also restores products archived with it. Products archived separately stay archived.</p>{/if}
       {/if}
       {#if loading}
         <div class="loading">Loading...</div>
@@ -665,6 +665,7 @@
             </thead>
             <tbody>
               {#each filteredProducts as product}
+                {@const group = groups.find(g => g.id === product.group_id)}
                 <tr class:inactive={!product.active}>
                   <td class="checkbox-col">
                     <input
@@ -676,10 +677,12 @@
                   <td>{product.name}</td>
                   <td>{formatPackageSize(product.lbs, $units)}</td>
                   <td>{product.packaging_mode === 'tracked' ? `${product.packaging_label ?? 'Selected bag'}${product.packaging_active === false ? ' (archived — reassign)' : ''}` : product.packaging_mode === 'untracked' ? 'Untracked / bulk' : 'Needs review — legacy weight matching'}</td>
-                  <td>{groups.find((g) => g.id === product.group_id)?.label || '—'}</td>
+                  <td>{group?.label || '—'}</td>
                   <td>
                     <button
                       class="status-toggle"
+                      disabled={!product.active && !group?.active}
+                      title={!product.active && !group?.active ? 'Restore the roast group first' : undefined}
                       onclick={() => toggleProductActive(product)}
                     >
                       {product.active ? 'Archive' : 'Restore'}
@@ -1116,7 +1119,7 @@
           <select bind:value={productFormGroupId}>
             <option value="">Select a roast group</option>
             {#each groups as group}
-              <option value={group.id}>{group.label}</option>
+              <option value={group.id} disabled={!group.active}>{group.label}{group.active ? '' : ' (archived)'}</option>
             {/each}
           </select>
         </div>

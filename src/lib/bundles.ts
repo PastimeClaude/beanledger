@@ -24,6 +24,10 @@ export interface Bundle {
   schedule_unit?: 'days' | 'weeks' | 'months' | null;
   id: string;
   name: string;
+  /** What order exports call this bundle. Imports match on it. */
+  order_line_name?: string;
+  /** Slots a new lineup starts with, 1 to 5. */
+  slot_count?: number;
   contents_mode: 'fixed' | 'rotating';
   quantity_mode: 'bags' | 'packs';
   active: boolean;
@@ -42,6 +46,8 @@ export interface BundleSnapshot {
   components: BundleComponent[];
 }
 export const bundleNameKey = (name: string) => name.trim().toLowerCase();
+/** The name an order line must carry to import as this bundle. */
+export const bundleLineName = (b: { name: string; order_line_name?: string | null }) => b.order_line_name || b.name;
 
 /** Calendar cycles, deliberately independent of local UTC-offset conversions. */
 export function cycleStart(date: string): string {

@@ -149,8 +149,10 @@
     products.filter((p) => p.active && groups.some((g) => g.id === p.group_id && g.active))
   );
 
+  // Archived groups never appear in roast requirements, whatever their
+  // leftover or orders.
   const plan = $derived(
-    groups.map((g) => ({
+    groups.filter((g) => g.active).map((g) => ({
       ...g,
       calc: calcGroup(g, orders, products, leftovers[g.id] ?? 0, batchOverrides, componentLeftovers(g.id, leftovers))
     })).sort((a, b) => {

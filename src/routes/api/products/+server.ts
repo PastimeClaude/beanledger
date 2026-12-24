@@ -1,3 +1,4 @@
+import type { PoolClient } from 'pg';
 import { matchingProductNames } from '$lib/server/catalog-duplicates';
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
@@ -32,9 +33,23 @@ export const GET: RequestHandler = async ({ locals }) => {
   return json(result.rows);
 };
 
-async function groupExists(groupId: string, tenantId: string): Promise<boolean> {
-  const result = await query('SELECT 1 FROM roast_groups WHERE id = $1 AND tenant_id = $2', [groupId, tenantId]);
-  return result.rows.length > 0;
+async function withProductGroup(
+  groupId: string, tenantId: string, active: boolean, write: (client: PoolClient) => Promise<Response>
+) {
+  return withTransaction(async (client) => {
+    // Hold the group until the write commits so a concurrent archive sees the product.
+    const group = await client.query(
+      'SELECT active FROM roast_groups WHERE id = $1 AND tenant_id = $2 FOR SHARE',
+      [groupId, tenantId]
+    );
+    if (!group.rows.length) {
+      return json({ error: 'group_id does not name one of your roast groups' }, { status: 400 });
+    }
+    if (active && !group.rows[0].active) {
+      return json({ error: 'Restore the roast group before activating a product in it.' }, { status: 409 });
+    }
+    return write(client);
+  });
 }
 
 export const POST: RequestHandler = async ({ request, locals }) => {
@@ -47,25 +62,25 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     if (matches.length) return json({error:'A product with this name already exists. Use it, restore it if archived, or choose a distinct name.', matches}, {status:409});
     const choice = await packagingChoice(body, tenantId);
     const groupId = requireId(body, 'group_id');
-    if (!(await groupExists(groupId, tenantId))) {
-      return json({ error: 'group_id does not name one of your roast groups' }, { status: 400 });
-    }
-    const result = await query(
-      `INSERT INTO products (id, name, lbs, group_id, active, created_at, tenant_id, packaging_mode, packaging_type_id, include_in_pick_list)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-       RETURNING *`,
-      [
-        optionalId(body) ?? newId('prod'),
-        name,
-        requireNumber(body, 'lbs', { min: 0, max: 1000 }),
-        groupId,
-        optionalBoolean(body, 'active', true),
-        optionalDate(body, 'created_at') ?? today(),
-        tenantId,
-        choice?.mode ?? 'legacy', choice?.id ?? null, optionalBoolean(body,'include_in_pick_list',true)
-      ]
-    );
-    return json(result.rows[0], { status: 201 });
+    const active = optionalBoolean(body, 'active', true);
+    return withProductGroup(groupId, tenantId, active, async (client) => {
+      const result = await client.query(
+        `INSERT INTO products (id, name, lbs, group_id, active, created_at, tenant_id, packaging_mode, packaging_type_id, include_in_pick_list)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         RETURNING *`,
+        [
+          optionalId(body) ?? newId('prod'),
+          name,
+          requireNumber(body, 'lbs', { min: 0, max: 1000 }),
+          groupId,
+          active,
+          optionalDate(body, 'created_at') ?? today(),
+          tenantId,
+          choice?.mode ?? 'legacy', choice?.id ?? null, optionalBoolean(body,'include_in_pick_list',true)
+        ]
+      );
+      return json(result.rows[0], { status: 201 });
+    });
   });
 };
 
@@ -76,34 +91,34 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
     const body = await readBody(request);
     const choice = await packagingChoice(body, tenantId);
     const groupId = requireId(body, 'group_id');
-    if (!(await groupExists(groupId, tenantId))) {
-      return json({ error: 'group_id does not name one of your roast groups' }, { status: 400 });
-    }
     const id = requireId(body);
     const name = requireString(body, 'name');
     const current = await query<{name:string}>('SELECT name FROM products WHERE id=$1 AND tenant_id=$2', [id, tenantId]);
-    if (!current.rows.length) return json({error:'Product not found'}, {status:404});
-    if (name !== current.rows[0].name) {
+    if (current.rows.length && name !== current.rows[0].name) {
       const matches = await matchingProductNames(tenantId, name, id);
       if (matches.length) return json({error:'A product with this name already exists. Choose a distinct name.', matches}, {status:409});
     }
-    const result = await query(
-      `UPDATE products
-       SET include_in_pick_list = COALESCE($9,include_in_pick_list), name = $2, lbs = $3, group_id = $4, active = $5, packaging_mode = COALESCE($7, packaging_mode),
-           packaging_type_id = CASE WHEN $7::text IS NULL THEN packaging_type_id ELSE $8::uuid END, updated_at = CURRENT_TIMESTAMP
-       WHERE id = $1 AND tenant_id = $6
-       RETURNING *`,
-      [
-        requireId(body),
-        requireString(body, 'name'),
-        requireNumber(body, 'lbs', { min: 0, max: 1000 }),
-        groupId,
-        optionalBoolean(body, 'active', true),
-        tenantId, choice?.mode ?? null, choice?.id ?? null, body.include_in_pick_list===undefined ? null : optionalBoolean(body,'include_in_pick_list',true)
-      ]
-    );
-    if (!result.rows[0]) return json({ error: 'Product not found' }, { status: 404 });
-    return json(result.rows[0]);
+    const active = optionalBoolean(body, 'active', true);
+    return withProductGroup(groupId, tenantId, active, async (client) => {
+      if (!current.rows.length) return json({error:'Product not found'}, {status:404});
+      const result = await client.query(
+        `UPDATE products
+         SET include_in_pick_list = COALESCE($9,include_in_pick_list), name = $2, lbs = $3, group_id = $4, active = $5, archived_with_group = (archived_with_group AND group_id = $4 AND NOT $5), packaging_mode = COALESCE($7, packaging_mode),
+             packaging_type_id = CASE WHEN $7::text IS NULL THEN packaging_type_id ELSE $8::uuid END, updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1 AND tenant_id = $6
+         RETURNING *`,
+        [
+          id,
+          name,
+          requireNumber(body, 'lbs', { min: 0, max: 1000 }),
+          groupId,
+          active,
+          tenantId, choice?.mode ?? null, choice?.id ?? null, body.include_in_pick_list===undefined ? null : optionalBoolean(body,'include_in_pick_list',true)
+        ]
+      );
+      if (!result.rows[0]) return json({ error: 'Product not found' }, { status: 404 });
+      return json(result.rows[0]);
+    });
   });
 };
 
@@ -118,7 +133,7 @@ export const DELETE: RequestHandler = async ({ url, locals }) => {
         [id, tenantId]
       );
       if (exists.rows.length === 0) return 'not-found' as const;
-      await client.query('UPDATE products SET active = false, updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND tenant_id = $2', [id, tenantId]);
+      await client.query('UPDATE products SET active = false, archived_with_group = false, updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND tenant_id = $2', [id, tenantId]);
       return 'archived' as const;
     });
     if (outcome === 'not-found') return json({ error: 'Product not found' }, { status: 404 });
