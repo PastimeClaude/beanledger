@@ -1,7 +1,7 @@
 <script lang="ts">
   import ProductPicker from './ProductPicker.svelte';
   import { onMount } from 'svelte';
-  import { bundleLineName, cycleLabel, latestLineups, lineupWindow, planningWindows, type Bundle, type BundleRevision } from '$lib/bundles';
+  import { bundleLineName, quantityWord, cycleLabel, latestLineups, lineupWindow, planningWindows, type Bundle, type BundleRevision } from '$lib/bundles';
   import type { Product, RoastGroup } from '$lib/types';
   import { formatPackageSize } from '$lib/calc';
   import { units } from '$lib/stores/units';
@@ -27,7 +27,7 @@
   ] as const;
   type CadenceKey = typeof CADENCES[number]['key'];
   type Draft = { name:string; line:string; slots:number; mode:'fixed'|'rotating'; qty:'bags'|'packs'; cadence:CadenceKey|''; start:string };
-  /** Slot limits: a bags bundle holds at most 5, a packs bundle 20. The picker offers 1 to 5 either way. */
+  /** Slot limits: a bags bundle holds at most 5, a groups bundle 20. The picker offers 1 to 5 either way. */
   const SLOT_CHOICES = [1,2,3,4,5];
   const maxSlots = (qty: 'bags'|'packs') => qty==='bags' ? 5 : 20;
   let editor = $state<null|'new'|'edit'>(null);
@@ -96,19 +96,19 @@
   const slotCount = (b: Bundle) => (b.contents_mode==='fixed' ? b.revisions.find(r=>r.cycle_start===null) : latestLineups(b)[0])?.components.length ?? 0;
   function listSummary(b: Bundle) {
     const n = slotCount(b);
-    return `${cadenceLabel(b)} · ${n ? `${n} slot${n===1?'':'s'}` : 'no lineup yet'} · ${b.quantity_mode}`;
+    return `${cadenceLabel(b)} · ${n ? `${n} slot${n===1?'':'s'}` : 'no lineup yet'} · ${quantityWord(b.quantity_mode)}`;
   }
   const summaryLine = $derived(bundle ? [
     bundle.contents_mode==='rotating'
       ? `Rotating, ${cadenceLabel(bundle).toLowerCase()}${bundle.schedule_start ? `, started ${longDate(bundle.schedule_start)}` : ''}`
       : 'Fixed contents',
     `${slots.length} slot${slots.length===1?'':'s'}`,
-    `qty means ${bundle.quantity_mode}`,
+    `qty means ${quantityWord(bundle.quantity_mode)}`,
     `matches order line “${bundleLineName(bundle)}”`
   ].join(' · ') : '');
   const planning = $derived(bundle && bundle.contents_mode==='rotating' ? planningWindows(bundle,today) : null);
   const viewingSaved = $derived(!!bundle && bundle.contents_mode==='rotating' && window!=='current' && window!=='next');
-  const scopeOf = (i:number) => bundle?.quantity_mode==='packs' ? 'Every pack' : i===0 ? 'Every order' : `Qty ${i+1}+`;
+  const scopeOf = (i:number) => bundle?.quantity_mode==='packs' ? 'Every group' : i===0 ? 'Every order' : `Qty ${i+1}+`;
   function lastUsed(id:string) {
     if(!bundle) return '';
     const group=products.find(p=>p.id===id)?.group_id;
@@ -306,7 +306,7 @@
         {#if !revision}<p class="muted small">No contents saved yet. Imports for this {bundle.contents_mode==='fixed'?'bundle':'cycle'} are blocked until you save a complete lineup.</p>{/if}
 
         <div class="lineup-head">
-          <h4>{bundle.contents_mode === 'fixed' ? 'Pack contents' : 'Lineup'}</h4>
+          <h4>{bundle.contents_mode === 'fixed' ? 'Group contents' : 'Lineup'}</h4>
           <label class="inline">Filter by bag size<select bind:value={sizeFilter} disabled={busy}><option value="all">All bag sizes</option>
             {#each sizes as lbs}<option value={String(lbs)}>{formatPackageSize(lbs,$units)}</option>{/each}
           </select></label>
@@ -319,7 +319,7 @@
               <div class="slot-head"><b>Slot {i+1}</b><span class="tag">{scopeOf(i)}</span>
                 <button class="icon" onclick={()=>slots=slots.filter((_,index)=>index!==i)} disabled={busy || slots.length===1} aria-label="Remove slot {i+1}" title="Remove slot">×</button></div>
               <ProductPicker products={filteredProducts} {groups} bind:value={slot.product_id} label={`Slot ${i+1}`} hideLabel disabled={busy} disabledIds={filteredProducts.filter(p=>alreadySelected(p,i)).map(p=>p.id)}/>
-              {#if bundle.quantity_mode==='packs'}<label class="inline">Bags per pack<input type="number" min="1" max="1000" step="1" bind:value={slot.quantity} disabled={busy}/></label>{/if}
+              {#if bundle.quantity_mode==='packs'}<label class="inline">Bags per group<input type="number" min="1" max="1000" step="1" bind:value={slot.quantity} disabled={busy}/></label>{/if}
               {#if slot.product_id}
                 <p class="slot-meta">{lastUsed(slot.product_id)}{#if recent}<span class="tag warn" title={recent}>Recent</span>{/if}</p>
                 <button class="link" onclick={()=>slot.product_id=''} disabled={busy}>Clear slot</button>
@@ -334,7 +334,7 @@
           <button class="dashed" onclick={()=>slots=[...slots,{product_id:'',quantity:1}]} disabled={busy || slots.length>=maxSlots(bundle.quantity_mode)}>+ Add slot</button>
           <button class="primary" onclick={save} disabled={busy || !bundle.active || slots.some(s=>!s.product_id)}>Save contents</button>
         </div>
-        {#if bundle.quantity_mode==='bags'}<p class="muted small">Order quantity is the number of bags: qty 2 fills slots 1 and 2. Each order needs its own CSV line. Quantities above the slot count are flagged, never wrapped. A bags bundle holds up to 5 slots.</p>{:else}<p class="muted small">Every pack gets all {slots.length} slots. Order quantity multiplies each one.</p>{/if}
+        {#if bundle.quantity_mode==='bags'}<p class="muted small">Order quantity is the number of bags: qty 2 fills slots 1 and 2. Each order needs its own CSV line. Quantities above the slot count are flagged, never wrapped. A bags bundle holds up to 5 slots.</p>{:else}<p class="muted small">Every group gets all {slots.length} slots. Order quantity multiplies each one.</p>{/if}
 
         {#if bundle.contents_mode === 'rotating'}
           <h4>Past lineups</h4>
@@ -426,11 +426,11 @@
           {/if}
           <fieldset><legend>Order qty means</legend>
             {#if editor==='new'}
-              <div class="seg"><button type="button" aria-pressed={draft.qty==='bags'} onclick={()=>draft.qty='bags'}>Bags</button><button type="button" aria-pressed={draft.qty==='packs'} onclick={()=>draft.qty='packs'}>Packs</button></div>
-              <p class="muted small">{draft.qty==='bags'?'Qty 2 fills slots 1 and 2.':'Every pack gets every slot.'}</p>
-            {:else}<p class="muted small">{draft.qty==='bags'?'Bags':'Packs'}. Create a new bundle to change this.</p>{/if}
+              <div class="seg"><button type="button" aria-pressed={draft.qty==='bags'} onclick={()=>draft.qty='bags'}>Bags</button><button type="button" aria-pressed={draft.qty==='packs'} onclick={()=>draft.qty='packs'}>Groups</button></div>
+              <p class="muted small">{draft.qty==='bags'?'Qty 2 fills slots 1 and 2.':'Every group gets every slot.'}</p>
+            {:else}<p class="muted small">{draft.qty==='bags'?'Bags':'Groups'}. Create a new bundle to change this.</p>{/if}
           </fieldset>
-          <fieldset class="slot-count"><legend>{draft.qty==='bags'?'Bags per order':'Coffees per pack'}</legend>
+          <fieldset class="slot-count"><legend>{draft.qty==='bags'?'Bags per order':'Coffees per group'}</legend>
             <div class="count-seg">{#each SLOT_CHOICES as n}<button type="button" aria-pressed={draft.slots===n} aria-label="{n} {draft.qty==='bags' ? (n===1?'bag':'bags') : (n===1?'coffee':'coffees')}" onclick={()=>draft.slots=n}>{n}</button>{/each}</div>
             <p class="muted small">{editor==='edit' ? `New lineups start with ${draft.slots} slot${draft.slots===1?'':'s'}. Saved lineups keep theirs.` : draft.slots===1 ? 'Starts with 1 slot.' : `Starts with ${draft.slots} slots.${draft.qty==='bags' ? ` An order for qty ${draft.slots} gets one bag of each.` : ''}`}</p>
           </fieldset>

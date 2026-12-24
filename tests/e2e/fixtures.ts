@@ -117,7 +117,7 @@ export async function createBundle(page: import('@playwright/test').Page, opts: 
   await dialog.getByLabel('Bundle name').fill(opts.name);
   await dialog.getByLabel('Order line name').fill(opts.line ?? opts.name);
   if (opts.fixed) await dialog.getByRole('button', { name: 'Fixed', exact: true }).click();
-  if (opts.packs) await dialog.getByRole('button', { name: 'Packs', exact: true }).click();
+  if (opts.packs) await dialog.getByRole('button', { name: 'Groups', exact: true }).click();
   // Most specs fill three slots; a new bundle starts with one unless told.
   const slots = opts.slots ?? 3;
   await dialog.getByRole('button', { name: new RegExp(`^${slots} (bags?|coffees?)$`) }).click();

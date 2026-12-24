@@ -2,6 +2,7 @@
   import ProductPicker from './ProductPicker.svelte';
   import InfoPopover from './InfoPopover.svelte';
   import type { BundleSnapshot } from '$lib/bundles';
+  import { quantityWord } from '$lib/bundles';
   import PackagingChoice from '$lib/components/PackagingChoice.svelte';
   import { packagingFields } from '$lib/packaging-choice';
   import { onMount } from 'svelte';
@@ -508,7 +509,7 @@
         <details class="cleanup-summary" open>
           <summary>Bundle expansion — {bundleLines.length} source line(s)</summary>
           <InfoPopover label="Bundle contents help"><p>Contents use production date {productionDate}. Confirmed imports keep these selections when lineups change.</p></InfoPopover>
-          {#each bundleLines as line}<div><strong>Record {line.source_record}: {line.name} · {line.source_quantity} {line.quantity_mode}</strong>
+          {#each bundleLines as line}<div><strong>Record {line.source_record}: {line.name} · {line.source_quantity} {quantityWord(line.quantity_mode, line.source_quantity)}</strong>
             <ul>{#each line.components as c}<li>{c.name} × {c.quantity}</li>{/each}</ul></div>{/each}
         </details>
       {/if}

@@ -44,8 +44,8 @@ test('a new bags bundle starts with the bag count picked, 1 by default, and hold
 
   // Packs bundles get the picker too, labelled for packs.
   await page.getByRole('button', { name: '+ New bundle', exact: true }).first().click();
-  await dialog.getByRole('button', { name: 'Packs', exact: true }).click();
-  await expect(dialog.getByRole('group', { name: 'Coffees per pack' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Groups', exact: true }).click();
+  await expect(dialog.getByRole('group', { name: 'Coffees per group' })).toBeVisible();
 });
 
 test('the bundle name is separate from the order line name imports match on', async ({ page }) => {

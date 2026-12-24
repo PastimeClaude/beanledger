@@ -7,7 +7,7 @@ const sizes: Record<string, BatchSize> = batchSizeMap([
   { batch_type: 'sure thing', weight_lbs: 30, sizing: 'dynamic', min_lbs: 10, max_lbs: 30, round_lbs: 0.1 }
 ]);
 const origin = (batch_type = 'standard'): RoastGroup => ({
-  id: 'mx', label: 'Mexico', batch_type, roast_loss_pct: 15, type: 'single_origin', active: true, created_at: '2026-01-01'
+  id: 'mx', label: 'Mexico', batch_type, roast_loss_pct: 15, type: 'single_origin', components: [], active: true, created_at: '2026-01-01'
 });
 const product: Product = { id: 'mx5', name: 'Mexico 5lb', lbs: 5, group_id: 'mx', active: true, created_at: '2026-01-01' };
 const orders = (qty: number): Order[] => (qty ? [{ id: 'o1', product_id: 'mx5', qty, production_date: '2026-12-28' }] : []);

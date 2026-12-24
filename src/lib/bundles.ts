@@ -46,6 +46,8 @@ export interface BundleSnapshot {
   components: BundleComponent[];
 }
 export const bundleNameKey = (name: string) => name.trim().toLowerCase();
+/** What one unit of an order's quantity is called. Stored as 'packs', shown as groups. */
+export const quantityWord = (mode: 'bags' | 'packs', n = 2) => mode === 'bags' ? (n === 1 ? 'bag' : 'bags') : (n === 1 ? 'group' : 'groups');
 /** The name an order line must carry to import as this bundle. */
 export const bundleLineName = (b: { name: string; order_line_name?: string | null }) => b.order_line_name || b.name;
 

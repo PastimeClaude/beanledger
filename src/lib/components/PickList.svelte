@@ -2,6 +2,7 @@
   import type { Order, Product, RoastGroup } from '$lib/types';
   import type { ComponentCalc, GroupCalc } from '$lib/calc';
   import { formatPackageSize, formatWeight } from '$lib/calc';
+  import { quantityWord } from '$lib/bundles';
   import { buildPickList, roastGroupOrder } from '$lib/pick-list';
 
   let { orders, products, groups, productionDate, units, batchesNeeded, onClose }: {
@@ -130,7 +131,7 @@
           <p class="bundle-help">These bags are already counted in the roast group totals. Each entry is one CSV line, not a shipping label.</p>
           {#each list.bundles as pack (pack.id)}
             <div class="bundle-pack">
-              <h4 class="group-heading"><span>{pack.snapshot.name}</span><span>{pack.snapshot.source_quantity} {pack.snapshot.quantity_mode === 'bags' ? (pack.snapshot.source_quantity===1?'bag':'bags') : (pack.snapshot.source_quantity===1?'pack':'packs')}</span></h4>
+              <h4 class="group-heading"><span>{pack.snapshot.name}</span><span>{pack.snapshot.source_quantity} {quantityWord(pack.snapshot.quantity_mode, pack.snapshot.source_quantity)}</span></h4>
               {#if pack.externalComponents}<p class="source-record">Some components use an external pick list; only the bags to pick here are shown.</p>{/if}<p class="source-record">CSV record {pack.snapshot.source_record}{pack.snapshot.cycle_start ? ` · lineup ${pack.snapshot.cycle_start}` : ''}{pack.filename ? ` · ${pack.filename}` : ''}</p>
               <ul class="bundle-items">{#each pack.snapshot.components as c}<li class="bundle-item"><span class="checkbox" aria-hidden="true"></span><span class="item-name">{c.name}</span><strong class="item-qty">×{c.quantity}</strong><span class="item-weight">{formatWeight(c.lbs*c.quantity,units)}</span></li>{/each}</ul>
             </div>
