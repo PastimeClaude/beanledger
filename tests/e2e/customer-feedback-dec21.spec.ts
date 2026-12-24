@@ -131,8 +131,8 @@ test('archiving a group archives its products, restoring brings them back, and t
   await expect(plan.getByRole('rowheader', { name: /Kenya Kahawa Tamu/ })).toBeVisible();
   // Archived with 12 lb leftover: gone.
   await expect(plan.getByRole('rowheader', { name: /Habtamu Danche/ })).toHaveCount(0);
-  // Archived but an order on this day still points at it: shown and flagged.
-  await expect(plan.getByRole('rowheader', { name: /Kiamugumo AA/ })).toContainText('Archived group');
+  // Archived with an order on this day: still gone from roast requirements.
+  await expect(plan.getByRole('rowheader', { name: /Kiamugumo AA/ })).toHaveCount(0);
 
   expect((await api.put('/api/groups', { data: { ...danche.group, active: true } })).ok()).toBe(true);
   const after = await (await api.get('/api/products')).json();
