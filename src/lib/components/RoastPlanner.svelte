@@ -4,7 +4,7 @@
   import type { RoastGroup, Product, Order, BatchOverride } from '$lib/types';
   import { batchSizeMap, calcGroup, type BatchSize, formatPackageSize, formatWeight, parseWeight, toUnits, unitLabel } from '$lib/calc';
   import { units } from '$lib/stores/units';
-  import { componentLeftovers, leftoverKey } from '$lib/blends';
+  import { componentLeftovers, leftoverKey, splitLeftoverKey } from '$lib/blends';
   import CsvImport from './CsvImport.svelte';
   import ImportHistory from './ImportHistory.svelte';
   import PickList from './PickList.svelte';
@@ -44,6 +44,9 @@
   let showManualAddModal = $state(false);
   const selectedProduct = $derived(products.find(p=>p.id===selectedProductId) ?? null);
   let expandedGroups = $state<Set<string>>(new Set());
+  /** Extra batches to roast ahead, keyed by leftoverKey(group, component). */
+  let extras = $state<Record<string, number>>({});
+  let extraError = $state('');
 
   onMount(async () => {
     await loadData();
@@ -52,11 +55,12 @@
   });
 
   async function loadData() {
-    const [groupsRes, productsRes, ordersRes, leftoversRes] = await Promise.all([
+    const [groupsRes, productsRes, ordersRes, leftoversRes, extrasRes] = await Promise.all([
       fetch('/api/groups'),
       fetch('/api/products'),
       fetch(`/api/orders?date=${productionDate}`),
-      fetch(`/api/leftovers?date=${productionDate}`)
+      fetch(`/api/leftovers?date=${productionDate}`),
+      fetch(`/api/extra-batches?date=${productionDate}`)
     ]);
 
     groups = await groupsRes.json();
@@ -70,6 +74,11 @@
     } else {
       leftovers = {};
     }
+
+    const extrasData = extrasRes.ok ? await extrasRes.json() : [];
+    extras = Array.isArray(extrasData)
+      ? Object.fromEntries(extrasData.map((x: { group_id: string; component_id: string; extra: number }) => [leftoverKey(x.group_id, x.component_id || undefined), x.extra]))
+      : {};
 
     // Also refresh import history
     importHistory?.refresh();
@@ -115,7 +124,7 @@
     showLeftoverConfirm = true;
   }
 
-  async function confirmFinishRoastDay() {
+  async function confirmFinishRoastDay(closing: Record<string, number>) {
     showLeftoverConfirm = false;
 
     try {
@@ -124,7 +133,8 @@
       const res = await fetch(`/api/production-days/${productionDate}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: 'completed' })
+        // The leftovers confirmed on the finish dialog, keyed as leftoverKey.
+        body: JSON.stringify({ status: 'completed', leftovers: closing })
       });
 
       if (res.ok) {
@@ -154,7 +164,7 @@
   const plan = $derived(
     groups.filter((g) => g.active).map((g) => ({
       ...g,
-      calc: calcGroup(g, orders, products, leftovers[g.id] ?? 0, batchOverrides, componentLeftovers(g.id, leftovers))
+      calc: calcGroup(g, orders, products, leftovers[g.id] ?? 0, batchOverrides, componentLeftovers(g.id, leftovers), extrasFor(g.id))
     })).sort((a, b) => {
       switch (sortBy) {
         case 'type':
@@ -173,7 +183,7 @@
 
   // A post-roast blend covered entirely by component leftovers roasts nothing
   // but still needs blending, so it stays on the pick list.
-  const roastNeeded = $derived(plan.filter((g) => g.calc.needed > 0 || (g.calc.blendMethod === 'post' && g.calc.neededRoasted > 0)));
+  const roastNeeded = $derived(plan.filter((g) => g.calc.needed > 0 || g.calc.extraBatches > 0 || (g.calc.blendMethod === 'post' && g.calc.neededRoasted > 0)));
 
   // Order lines from bundles archived after import. They still roast, but
   // the roaster should know the bundle is no longer active.
@@ -258,6 +268,35 @@
     selectedProductId = '';
   }
 
+  /** calcGroup wants extras by group id, or by component id for post-roast. */
+  function extrasFor(groupId: string): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const [key, n] of Object.entries(extras)) {
+      const { group_id, component_id } = splitLeftoverKey(key);
+      if (group_id === groupId) out[component_id || groupId] = n;
+    }
+    return out;
+  }
+
+  const extrasLocked = $derived(dayStatus === 'completed');
+
+  async function setExtra(groupId: string, value: number, componentId?: string) {
+    const key = leftoverKey(groupId, componentId);
+    const before = extras[key] ?? 0;
+    const next = Math.max(0, Math.min(50, value));
+    extraError = '';
+    extras = next ? { ...extras, [key]: next } : Object.fromEntries(Object.entries(extras).filter(([k]) => k !== key));
+    const res = await fetch('/api/extra-batches', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ production_date: productionDate, group_id: groupId, component_id: componentId, extra: next })
+    });
+    if (!res.ok) {
+      extras = before ? { ...extras, [key]: before } : Object.fromEntries(Object.entries(extras).filter(([k]) => k !== key));
+      extraError = (await res.json().catch(() => ({}))).error || 'Could not save the extra batches.';
+    }
+  }
+
   async function updateLeftover(groupId: string, value: number, componentId?: string) {
     leftovers[leftoverKey(groupId, componentId)] = value;
     await fetch('/api/leftovers', {
@@ -276,6 +315,19 @@
 </script>
 
 <svelte:head><title>Roast plan · {formatProductionDate(productionDate)} · Bean Ledger</title></svelte:head>
+
+{#snippet batchStepper(groupId: string, label: string, planned: number, extra: number, componentId?: string)}
+  {#if extrasLocked}
+    {planned + extra}{#if extra > 0}<small class="extra-note">{planned} planned · +{extra} extra</small>{/if}
+  {:else}
+    <div class="stepper" role="group" aria-label="{label} batches">
+      <button type="button" aria-label="Remove an extra batch of {label}" disabled={extra === 0} onclick={() => setExtra(groupId, extra - 1, componentId)}>−</button>
+      <output aria-live="polite">{planned + extra}</output>
+      <button type="button" aria-label="Add an extra batch of {label}" onclick={() => setExtra(groupId, extra + 1, componentId)}>+</button>
+    </div>
+    <small class="extra-note" class:on={extra > 0}>{extra > 0 ? `${planned} planned · +${extra} extra` : planned ? `${planned} planned` : 'none needed'}</small>
+  {/if}
+{/snippet}
 
 <div class="planner">
   <header class="header">
@@ -345,6 +397,7 @@
     </div>
   </div>
 
+  {#if extraError}<p class="extra-error" role="alert">{extraError}</p>{/if}
   <div class="ledger-scroll" role="region" aria-label="Roast plan" tabindex="0">
     <!-- Explicit roles preserve table semantics when mobile CSS changes display. -->
     <table class="ledger" role="table">
@@ -354,7 +407,7 @@
         {@const calc = group.calc}
         {@const entries = ordersByGroup[group.id] ?? []}
         <tbody role="rowgroup">
-          <tr role="row" class:idle={calc.totalLbs === 0}>
+          <tr role="row" class:idle={calc.totalLbs === 0 && calc.extraBatches === 0} class:extra-row={calc.blendMethod !== 'post' && calc.extraBatches > 0}>
             <th role="rowheader" scope="row">
               {#if entries.length}
                 <button class="group-toggle" aria-expanded={expandedGroups.has(group.id)} aria-controls="details-{group.id}" onclick={() => toggleGroup(group.id)}>
@@ -372,14 +425,21 @@
             <td role="cell" class="needed"><span class="mobile-label" aria-hidden="true">Needed</span>{calc.needed > 0 ? formatWeight(calc.needed, $units) : '—'}
               {#if calc.needed > 0 && calc.roastLossPct > 0 && calc.blendMethod !== 'post'}<small>green ({calc.roastLossPct}% loss)</small>{:else if calc.needed > 0 && calc.blendMethod === 'post'}<small>green, all components</small>{/if}
             </td>
-            <td role="cell" class="predicted"><span class="mobile-label" aria-hidden="true">Pred. leftover</span>{calc.needed > 0 || calc.blendMethod === 'post' ? formatWeight(calc.predictedLeftover, $units) : calc.totalLbs > 0 ? formatWeight((leftovers[group.id] ?? 0) - calc.totalLbs, $units) : '—'}
-              {#if calc.needed <= 0 && calc.totalLbs > 0 && calc.blendMethod !== 'post'}<small>From stock</small>{/if}
+            <td role="cell" class="predicted" class:has-extra={calc.blendMethod !== 'post' && calc.extraBatches > 0}><span class="mobile-label" aria-hidden="true">Pred. leftover</span>{calc.needed > 0 || calc.blendMethod === 'post' || calc.extraBatches > 0 ? formatWeight(calc.predictedLeftover, $units) : calc.totalLbs > 0 ? formatWeight((leftovers[group.id] ?? 0) - calc.totalLbs, $units) : '—'}
+              {#if calc.blendMethod !== 'post' && calc.extraBatches > 0}<small>+{formatWeight(calc.extraRoasted, $units)} from extra</small>
+              {:else if calc.needed <= 0 && calc.totalLbs > 0 && calc.blendMethod !== 'post'}<small>From stock</small>{/if}
               {#if calc.blendMethod === 'post'}<small>Blended</small>{/if}
             </td>
-            <td role="cell" class="batch-count"><span class="mobile-label" aria-hidden="true">Batches</span>{calc.batchesUp}</td>
+            <td role="cell" class="batch-count"><span class="mobile-label" aria-hidden="true">Batches</span>
+              {#if calc.blendMethod === 'post' && calc.components.length}
+                {calc.batchesUp}{#if calc.extraBatches > 0}<small class="extra-note">+{calc.extraBatches} extra on components</small>{/if}
+              {:else}
+                {@render batchStepper(group.id, group.label, calc.plannedBatches, calc.extraBatches)}
+              {/if}
+            </td>
           </tr>
           {#each calc.components as component, i (component.id)}
-            <tr role="row" class="component-row" class:idle={calc.totalLbs === 0}>
+            <tr role="row" class="component-row" class:idle={calc.totalLbs === 0 && component.extraBatches === 0} class:extra-row={component.extraBatches > 0}>
               <th role="rowheader" scope="row"><span class="branch" aria-hidden="true">{i === calc.components.length - 1 ? '└─' : '├─'}</span>{component.name} <small>{component.pct}%</small></th>
               <td role="cell"><span class="mobile-label" aria-hidden="true">Share</span>{calc.totalLbs > 0 ? formatWeight(component.share, $units) : '—'}</td>
               <td role="cell"><span class="mobile-label" aria-hidden="true">Leftover</span><input aria-label="{group.label}: {component.name} leftover ({unitLabel($units)})" type="number" step="0.01" class="leftover-input component-leftover"
@@ -388,8 +448,9 @@
                 onwheel={(e) => e.currentTarget.blur()} /></td>
               <td role="cell" class:needed={component.needed > 0}><span class="mobile-label" aria-hidden="true">Needed</span>{component.needed > 0 ? formatWeight(component.needed, $units) : '—'}
                 {#if component.needed > 0 && component.roastLossPct !== calc.roastLossPct}<small>green ({component.roastLossPct}% loss)</small>{/if}</td>
-              <td role="cell" class="predicted"><span class="mobile-label" aria-hidden="true">Pred. leftover</span>{calc.totalLbs > 0 ? formatWeight(component.predictedLeftover, $units) : '—'}</td>
-              <td role="cell" class="batch-count"><span class="mobile-label" aria-hidden="true">Batches</span>{component.batchesUp}</td>
+              <td role="cell" class="predicted" class:has-extra={component.extraBatches > 0}><span class="mobile-label" aria-hidden="true">Pred. leftover</span>{calc.totalLbs > 0 || component.extraBatches > 0 ? formatWeight(component.predictedLeftover, $units) : '—'}
+                {#if component.extraBatches > 0}<small>+{formatWeight(component.extraRoasted, $units)} from extra</small>{/if}</td>
+              <td role="cell" class="batch-count"><span class="mobile-label" aria-hidden="true">Batches</span>{@render batchStepper(group.id, `${group.label}: ${component.name}`, component.plannedBatches, component.extraBatches, component.id)}</td>
             </tr>
           {/each}
         </tbody>
@@ -403,7 +464,7 @@
           {/each}
         </tbody>
       {/each}
-      <tfoot role="rowgroup"><tr role="row"><th role="rowheader" scope="row">Totals</th><td role="cell"><span class="mobile-label" aria-hidden="true">Total</span>{formatWeight(plan.reduce((sum, g) => sum + g.calc.totalLbs, 0), $units)}</td><td role="cell"></td><td role="cell"><span class="mobile-label" aria-hidden="true">Needed</span>{formatWeight(plan.reduce((sum, g) => sum + g.calc.needed, 0), $units)}</td><td role="cell"></td><td role="cell"><span class="mobile-label" aria-hidden="true">Batches</span>{plan.reduce((sum, g) => sum + g.calc.batchesUp, 0)}</td></tr></tfoot>
+      <tfoot role="rowgroup"><tr role="row"><th role="rowheader" scope="row">Totals</th><td role="cell"><span class="mobile-label" aria-hidden="true">Total</span>{formatWeight(plan.reduce((sum, g) => sum + g.calc.totalLbs, 0), $units)}</td><td role="cell"></td><td role="cell"><span class="mobile-label" aria-hidden="true">Needed</span>{formatWeight(plan.reduce((sum, g) => sum + g.calc.needed, 0), $units)}</td><td role="cell"></td><td role="cell"><span class="mobile-label" aria-hidden="true">Batches</span>{plan.reduce((sum, g) => sum + g.calc.batchesUp, 0)}{#if plan.some((g) => g.calc.extraBatches > 0)}<small class="extra-note on">+{plan.reduce((sum, g) => sum + g.calc.extraBatches, 0)} extra</small>{/if}</td></tr></tfoot>
     </table>
   </div>
 </div>
@@ -454,11 +515,9 @@
 {#if showLeftoverConfirm}
   <LeftoverConfirmModal
     groups={plan}
-    {leftovers}
     units={$units}
     onConfirm={confirmFinishRoastDay}
     onCancel={() => (showLeftoverConfirm = false)}
-    onUpdateLeftover={updateLeftover}
   />
 {/if}
 
@@ -818,7 +877,15 @@
   .leftover-input { width: 76px; padding: 7px; border: 1px solid var(--border); background: var(--bg); color: var(--text); text-align: right; }
   .needed { color: var(--danger); font-weight: 700; }
   .predicted { color: var(--accent); }
-  .batch-count { font-size: 20px; font-weight: 700; }
+  .batch-count { font-size: 20px; font-weight: 700; text-align: center; }
+  .stepper { display: inline-flex; align-items: center; border: 1px solid var(--border); }
+  .stepper button { width: 40px; height: 40px; border: 0; font-size: 18px; padding: 0; }
+  .stepper button:disabled { opacity: .4; }
+  .stepper output { min-width: 44px; text-align: center; font-weight: 700; }
+  .extra-note { display: block; font-size: 11px; font-weight: 400; color: var(--text-muted); margin-top: 4px; }
+  .extra-note.on, .has-extra, .has-extra small { color: var(--flag); }
+  .extra-row { background: color-mix(in srgb, var(--flag) 7%, transparent); }
+  .extra-error { color: var(--danger); margin: 0 0 8px; }
   .idle { color: var(--text-muted); }
   .component-row th { font-weight: 400; font-size: 12px; }
   .component-row td { font-size: 12px; }

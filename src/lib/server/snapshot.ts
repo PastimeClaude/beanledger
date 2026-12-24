@@ -13,9 +13,12 @@ import { newId } from './ids';
 export async function writeCompletionSnapshot(
   client: pg.PoolClient,
   tenantId: string,
-  productionDate: string
+  productionDate: string,
+  /** Leftovers confirmed on the finish dialog. These win for every row they
+   *  name; rows the dialog didn't show keep the rules below. */
+  closing?: Record<string, number>
 ): Promise<Record<string, number>> {
-  const [groups, products, orders, overrides, leftovers] = await Promise.all([
+  const [groups, products, orders, overrides, leftovers, extraRows] = await Promise.all([
     client.query<RoastGroup>('SELECT * FROM roast_groups WHERE tenant_id = $1', [tenantId]),
     client.query<Product>('SELECT * FROM products WHERE tenant_id = $1', [tenantId]),
     client.query<Order>(
@@ -26,7 +29,11 @@ export async function writeCompletionSnapshot(
       `SELECT b.*, t.batch_round_lbs AS round_lbs FROM batch_overrides b JOIN tenants t ON t.id = b.tenant_id WHERE b.tenant_id = $1`,
       [tenantId]
     ),
-    effectiveLeftovers(client, tenantId, productionDate)
+    effectiveLeftovers(client, tenantId, productionDate),
+    client.query<{ group_id: string; component_id: string; extra: number }>(
+      'SELECT group_id, component_id, extra FROM extra_batches WHERE tenant_id = $1 AND production_date = $2',
+      [tenantId, productionDate]
+    )
   ]);
 
   const overrideMap = batchSizeMap(overrides.rows);
@@ -46,13 +53,19 @@ export async function writeCompletionSnapshot(
   for (const group of groups.rows) {
     const calc = calcGroup(
       group, orders.rows, products.rows, leftoverIn[group.id] ?? 0, overrideMap,
-      componentLeftovers(group.id, leftoverIn)
+      componentLeftovers(group.id, leftoverIn),
+      Object.fromEntries(extraRows.rows.filter((x) => x.group_id === group.id).map((x) => [x.component_id || group.id, x.extra]))
     );
     const rows = [
       { key: group.id, predicted: calc.predictedLeftover },
       ...calc.components.map((c) => ({ key: leftoverKey(group.id, c.id), predicted: c.predictedLeftover }))
     ];
     for (const { key, predicted } of rows) {
+      const confirmed = closing?.[key];
+      if (confirmed !== undefined) {
+        finalLeftovers[key] = confirmed;
+        continue;
+      }
       const entered = manualMap.get(key);
       if (entered !== undefined) {
         finalLeftovers[key] = entered;
@@ -74,6 +87,7 @@ export async function writeCompletionSnapshot(
     groups: groups.rows,
     products: products.rows,
     batchOverrides: overrideMap,
+    extraBatches: extraRows.rows,
     computed_at: new Date().toISOString()
   };
 

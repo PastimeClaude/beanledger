@@ -14,6 +14,19 @@
   let pickSort = $state<'size'|'product'>('size');
   const list = $derived(buildPickList(orders,products,groups));
   const batches = $derived([...batchesNeeded].sort(roastGroupOrder));
+  /** "3 × 20 lb", with roast-ahead batches called out: "3 × 14.7 lb + 1 × 20 lb extra". */
+  function batchText(planned:number, size:number, extra:number, extraSize:number): string {
+    if (!extra) return `${planned} × ${formatWeight(size,units)}`;
+    if (!planned) return `${extra} × ${formatWeight(extraSize,units)} extra`;
+    if (Math.abs(size - extraSize) < 1e-9) return `${planned + extra} × ${formatWeight(size,units)} (${extra} extra)`;
+    return `${planned} × ${formatWeight(size,units)} + ${extra} × ${formatWeight(extraSize,units)} extra`;
+  }
+  function batchSizes(c: GroupCalc): string {
+    const t = batchText(c.plannedBatches, c.batchWeight, c.extraBatches, c.extraBatchSize);
+    // Mixed sizes read as the full sum; otherwise the bold count already says how many.
+    const mixed = c.extraBatches > 0 && c.plannedBatches > 0 && Math.abs(c.batchWeight - c.extraBatchSize) > 1e-9;
+    return mixed ? `batches: ${t}` : t.replace(/^\d+ /, '');
+  }
   const totalRoasts = $derived(batches.reduce((n,g)=>n+g.calc.batchesUp,0));
   const totalGreen = $derived(batches.reduce((n,g)=>n+g.calc.greenRoasted,0));
   const categories = [{type:'blend',label:'Blends'},{type:'single_origin',label:'Single origins'}] as const;
@@ -59,7 +72,7 @@
                     <div class="branch-row">
                       <span class="branch" aria-hidden="true">{i === comps.length - 1 ? '└─' : '├─'}</span>
                       <div class="branch-name"><span class="checkbox" aria-hidden="true"></span><div>{c.name} <span class="muted">{c.pct}%</span><small>{componentNote(c, group.calc.roastLossPct)}</small></div></div>
-                      <span class="branch-batches">{#if c.batchesUp > 0}{c.batchesUp} × {formatWeight(c.batchSize,units)}{:else}<span class="muted">From leftover</span>{/if}</span>
+                      <span class="branch-batches">{#if c.batchesUp > 0}{batchText(c.plannedBatches, c.batchSize, c.extraBatches, c.extraBatchSize)}{:else}<span class="muted">From leftover</span>{/if}</span>
                     </div>
                   {/each}
                   <div class="blend-step">
@@ -73,13 +86,13 @@
                 </div>
               {:else if group.calc.scoops.length}
                 <div class="scoop-group" data-group={group.label}>
-                  <div class="batch-row"><span class="checkbox" aria-hidden="true"></span><strong>{group.label}</strong><span class="method-tag">Pre-roast</span><div class="batch-amount"><b>{group.calc.batchesUp}</b><span>× {formatWeight(group.calc.batchWeight,units)}</span></div></div>
+                  <div class="batch-row"><span class="checkbox" aria-hidden="true"></span><strong>{group.label}</strong><span class="method-tag">Pre-roast</span><div class="batch-amount"><b>{group.calc.batchesUp}</b><span>{batchSizes(group.calc)}</span></div></div>
                   {#each group.calc.scoops as s, i}
                     <div class="scoop-row"><span class="branch" aria-hidden="true">{i === group.calc.scoops.length - 1 ? '└─' : '├─'}</span><span>{s.name} <span class="muted">{s.pct}%</span></span><span class="scoop-per">{formatWeight(s.perBatch,units)} <span class="muted">/ batch</span></span></div>
                   {/each}
                 </div>
               {:else}
-                <div class="batch-row"><span class="checkbox" aria-hidden="true"></span><strong>{group.label}</strong><div class="batch-amount"><b>{group.calc.batchesUp}</b><span>× {formatWeight(group.calc.batchWeight,units)}</span></div></div>
+                <div class="batch-row"><span class="checkbox" aria-hidden="true"></span><strong>{group.label}</strong><div class="batch-amount"><b>{group.calc.batchesUp}</b><span>{batchSizes(group.calc)}</span></div></div>
               {/if}
             {/each}
           {/if}

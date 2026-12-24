@@ -10,7 +10,7 @@ test('ledger expands orders, persists leftovers and fits both themes on mobile',
   await page.request.post('/api/orders', { data: { product_id: product.id, qty: 4, production_date: date } });
   await page.goto(`/planner?date=${date}`);
   await page.waitForLoadState('networkidle');
-  const toggle = page.getByRole('button', { name: /Morning coffee/ });
+  const toggle = page.getByRole('button', { name: /^Morning coffee/ });
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await expect(page.getByRole('row').filter({ hasText: 'House blend' })).toHaveCount(0);
   await toggle.focus();

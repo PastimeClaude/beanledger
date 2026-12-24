@@ -6,25 +6,39 @@
 
   let {
     groups,
-    leftovers,
     units,
     onConfirm,
-    onCancel,
-    onUpdateLeftover
+    onCancel
   }: {
     groups: Array<RoastGroup & { calc: GroupCalc }>;
-    leftovers: Record<string, number>;
     units: 'lbs' | 'kg';
-    onConfirm: () => void;
+    /** Gets the leftover going out of the day for every row shown. */
+    onConfirm: (leftovers: Record<string, number>) => void;
     onCancel: () => void;
-    onUpdateLeftover: (groupId: string, value: number, componentId?: string) => void;
   } = $props();
 
   let manuallyChecked = $state<Set<string>>(new Set());
+  // What the roaster typed here. These are the leftovers going out of the
+  // day, so they stay apart from the starting leftovers on the plan.
+  let entered = $state<Record<string, number>>({});
 
   function handleLeftoverUpdate(groupId: string, value: number, componentId?: string) {
-    manuallyChecked = new Set(manuallyChecked).add(leftoverKey(groupId, componentId));
-    onUpdateLeftover(groupId, value, componentId);
+    const key = leftoverKey(groupId, componentId);
+    manuallyChecked = new Set(manuallyChecked).add(key);
+    entered = { ...entered, [key]: value };
+  }
+
+  /** Each row's leftover: what was typed, otherwise the prediction. */
+  function finalLeftovers(): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const group of groups) {
+      out[group.id] = entered[group.id] ?? Math.max(0, group.calc.predictedLeftover ?? 0);
+      for (const c of group.calc.components) {
+        const key = leftoverKey(group.id, c.id);
+        out[key] = entered[key] ?? Math.max(0, c.predictedLeftover ?? 0);
+      }
+    }
+    return out;
   }
 
   function handleFocus(groupId: string, componentId?: string) {
@@ -42,7 +56,7 @@
   <div class="modal">
     <div class="modal-header">
       <div class="modal-title">Confirm Leftovers</div>
-      <button class="close-button" onclick={onCancel}>×</button>
+      <button class="close-button" aria-label="Close" onclick={onCancel}>×</button>
     </div>
 
     <div class="modal-body">
@@ -65,7 +79,8 @@
                 type="number"
                 step="0.01"
                 class="leftover-input"
-                value={toUnits(leftovers[group.id] ?? group.calc.predictedLeftover ?? 0, units).toFixed(2)}
+                aria-label="{group.label} leftover ({unitLabel(units)})"
+                value={toUnits(entered[group.id] ?? group.calc.predictedLeftover ?? 0, units).toFixed(2)}
                 onfocus={() => handleFocus(group.id)}
                 onchange={(e) => {
                   const lbs = parseWeight(e.currentTarget.value, units);
@@ -90,7 +105,7 @@
                   step="0.01"
                   class="leftover-input component-input"
                   aria-label="{group.label}: {component.name} leftover ({unitLabel(units)})"
-                  value={toUnits(leftovers[key] ?? component.predictedLeftover ?? 0, units).toFixed(2)}
+                  value={toUnits(entered[key] ?? component.predictedLeftover ?? 0, units).toFixed(2)}
                   onfocus={() => handleFocus(group.id, component.id)}
                   onchange={(e) => {
                     const lbs = parseWeight(e.currentTarget.value, units);
@@ -108,7 +123,7 @@
 
     <div class="modal-footer">
       <button class="cancel-button" onclick={onCancel}>Cancel</button>
-      <button class="confirm-button" onclick={onConfirm}>
+      <button class="confirm-button" onclick={() => onConfirm(finalLeftovers())}>
         ✓ Finish Roast Day
       </button>
     </div>

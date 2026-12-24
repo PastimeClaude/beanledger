@@ -3,7 +3,7 @@ import type { RequestHandler } from './$types';
 import { query, withTransaction } from '$lib/db';
 import { commitPackagingUsage, lockProductionDay, reversePackagingUsage } from '$lib/server/packaging';
 import { writeCompletionSnapshot } from '$lib/server/snapshot';
-import { handle, readBody, requireEnum, paramDate } from '$lib/server/validate';
+import { handle, readBody, requireEnum, paramDate, ValidationError } from '$lib/server/validate';
 
 const STATUSES = ['active', 'scheduled', 'completed'] as const;
 
@@ -19,7 +19,9 @@ export const PATCH: RequestHandler = async ({ request, params, locals }) => {
   const tenantId = locals.tenant.id;
   return handle('Update production day', async () => {
     const date = paramDate(params.date, 'date');
-    const status = requireEnum(await readBody(request), 'status', STATUSES);
+    const body = await readBody(request);
+    const status = requireEnum(body, 'status', STATUSES);
+    const closing = readClosingLeftovers(body.leftovers);
 
     const result = await withTransaction(async (client) => {
       const day = await lockProductionDay(client, tenantId, date);
@@ -27,7 +29,7 @@ export const PATCH: RequestHandler = async ({ request, params, locals }) => {
 
       if (day.status !== 'completed' && status === 'completed') {
         await commitPackagingUsage(client, tenantId, date);
-        await writeCompletionSnapshot(client, tenantId, date);
+        await writeCompletionSnapshot(client, tenantId, date, closing);
       } else if (day.status === 'completed' && status !== 'completed') {
         await reversePackagingUsage(client, tenantId, date);
       }
@@ -62,6 +64,20 @@ export const PATCH: RequestHandler = async ({ request, params, locals }) => {
     return json({ success: true });
   });
 };
+
+/** Optional leftovers confirmed on the finish dialog: key → lbs, 0 to 100000. */
+function readClosingLeftovers(value: unknown): Record<string, number> | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'object' || Array.isArray(value)) throw new ValidationError('leftovers must be an object of amounts.');
+  const out: Record<string, number> = {};
+  for (const [key, lbs] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof lbs !== 'number' || !Number.isFinite(lbs) || lbs < 0 || lbs > 100000 || key.length > 200) {
+      throw new ValidationError('Each leftover must be between 0 and 100000.');
+    }
+    out[key] = lbs;
+  }
+  return out;
+}
 
 /** DELETE removes the day and everything that belongs to it: its orders,
  *  import records, packaging usage, and snapshot. Recreating the date

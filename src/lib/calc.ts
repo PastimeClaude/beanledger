@@ -19,6 +19,13 @@ export interface ComponentCalc {
   batchesUp: number;
   /** Green lbs in each of this component's batches. */
   batchSize: number;
+  /** Batches the orders need. batchesUp adds any extra on top. */
+  plannedBatches: number;
+  /** Batches roasted ahead, each at the largest size. */
+  extraBatches: number;
+  extraBatchSize: number;
+  /** Roasted lbs the extra batches add to the predicted leftover. */
+  extraRoasted: number;
   predictedLeftover: number;
 }
 
@@ -48,6 +55,14 @@ export interface GroupCalc {
   scaledUpBy: number;
   roastFactor: number;
   roastLossPct: number;
+  /** Batches the orders need. batchesUp adds any extra on top. */
+  plannedBatches: number;
+  /** Batches roasted ahead (on components, for post-roast blends). */
+  extraBatches: number;
+  /** Green lbs in each extra batch: the batch size's largest. */
+  extraBatchSize: number;
+  /** Roasted lbs the extra batches add to the predicted leftover. */
+  extraRoasted: number;
   predictedLeftover: number;
   blendMethod: BlendMethod;
   /** Post-roast blends only: each component's roast. */
@@ -149,13 +164,21 @@ export function sizeBatches(green: number, sizer: Sizer): { count: number; size:
   return { count, size };
 }
 
+/** Extra batches are whole and never negative. */
+function wholeExtra(value: number | undefined): number {
+  return Number.isFinite(value) && (value as number) > 0 ? Math.floor(value as number) : 0;
+}
+
 export function calcGroup(
   group: RoastGroup,
   orders: Order[],
   products: Product[],
   leftover: number,
   batchOverrides: Record<string, BatchSize> = {},
-  componentLeftovers: Record<string, number> = {}
+  componentLeftovers: Record<string, number> = {},
+  /** Extra batches to roast ahead, keyed by group id, or by component id
+   *  for a post-roast blend. */
+  extraBatches: Record<string, number> = {}
 ): GroupCalc {
   const sizer = sizerFor(batchOverrides[group.batch_type]);
   const batchWeight = sizer.max;
@@ -207,7 +230,9 @@ export function calcGroup(
       const toRoast = share - fromLeftover;
       const green = toRoast > 0 ? toRoast / factor : 0;
       const { count, size } = sizeBatches(green, sizer);
-      const output = count * size * factor;
+      const extra = wholeExtra(extraBatches[c.id]);
+      const extraRoasted = extra * sizer.max * factor;
+      const output = count * size * factor + extraRoasted;
       return {
         id: c.id,
         name: c.name,
@@ -218,8 +243,12 @@ export function calcGroup(
         neededRoasted: toRoast,
         needed: green,
         batches: sizer.sizing === 'fixed' ? trunc4(green / size) : count,
-        batchesUp: count,
+        batchesUp: count + extra,
         batchSize: size,
+        plannedBatches: count,
+        extraBatches: extra,
+        extraBatchSize: sizer.max,
+        extraRoasted,
         predictedLeftover: Math.max(0, onHand - fromLeftover + output - toRoast)
       };
     });
@@ -230,11 +259,15 @@ export function calcGroup(
       batches: trunc4(components.reduce((n, c) => n + c.batches, 0)),
       batchesUp: components.reduce((n, c) => n + c.batchesUp, 0),
       batchWeight,
-      greenRoasted: components.reduce((n, c) => n + c.batchesUp * c.batchSize, 0),
+      greenRoasted: components.reduce((n, c) => n + c.plannedBatches * c.batchSize + c.extraBatches * c.extraBatchSize, 0),
       sizing: sizer.sizing,
       scaledUpBy,
       roastFactor,
       roastLossPct,
+      plannedBatches: components.reduce((n, c) => n + c.plannedBatches, 0),
+      extraBatches: components.reduce((n, c) => n + c.extraBatches, 0),
+      extraBatchSize: sizer.max,
+      extraRoasted: components.reduce((n, c) => n + c.extraRoasted, 0),
       // The blend is mixed to order, so only unused blended stock remains,
       // plus any extra blend made by scaling up.
       predictedLeftover: Math.max(0, leftover - totalLbs) + scaledUpBy,
@@ -246,12 +279,17 @@ export function calcGroup(
   }
 
   const neededGreen = roastLossPct > 0 ? neededRoasted / roastFactor : neededRoasted;
-  const { count: batchesUp, size } = sizeBatches(neededGreen, sizer);
-  const batches = sizer.sizing === 'fixed' ? trunc4(neededGreen / size) : batchesUp;
+  const { count: plannedBatches, size } = sizeBatches(neededGreen, sizer);
+  const batches = sizer.sizing === 'fixed' ? trunc4(neededGreen / size) : plannedBatches;
+  const extra = wholeExtra(extraBatches[group.id]);
+  const batchesUp = plannedBatches + extra;
+  const extraRoasted = extra * sizer.max * roastFactor;
 
-  // Calculate predicted leftover: roasted output from batches - amount needed
-  const roastedOutput = batchesUp * size * roastFactor;
-  const predictedLeftover = Math.max(0, roastedOutput - neededRoasted);
+  // Predicted leftover: roasted output from the batches minus what the
+  // orders still need, plus any stock the orders don't use. Extra batches
+  // add all of their roasted weight.
+  const roastedOutput = plannedBatches * size * roastFactor;
+  const predictedLeftover = Math.max(0, roastedOutput - neededRoasted) + Math.max(0, leftover - totalLbs) + extraRoasted;
 
   const scoops: ScoopCalc[] =
     group.type === 'blend'
@@ -260,7 +298,7 @@ export function calcGroup(
           name: c.name,
           pct: c.pct,
           perBatch: (size * c.pct) / 100,
-          total: (batchesUp * size * c.pct) / 100
+          total: ((plannedBatches * size + extra * sizer.max) * c.pct) / 100
         }))
       : [];
 
@@ -271,11 +309,15 @@ export function calcGroup(
     batches,
     batchesUp,
     batchWeight: size,
-    greenRoasted: batchesUp * size,
+    greenRoasted: plannedBatches * size + extra * sizer.max,
     sizing: sizer.sizing,
     scaledUpBy: 0,
     roastFactor,
     roastLossPct,
+    plannedBatches,
+    extraBatches: extra,
+    extraBatchSize: sizer.max,
+    extraRoasted,
     predictedLeftover,
     blendMethod,
     components: [],
