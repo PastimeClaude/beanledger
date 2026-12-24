@@ -94,15 +94,21 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       })));
       const matches = [...plainMatches,...expandedMatches];
       const unmatched = plainMatches.filter(m=>!m.matchedProduct).length;
-      // Confirmation must reproduce the displayed expansion, including current product sizes.
-      const bundlePreviewToken = createHash('sha256').update(JSON.stringify({tenantId,csvText,productionDate,formatId,bundleHandling,bundleLines,skippedBundles})).digest('hex');
+      // Include unmatched rows too. A catalog change can add, remove or redirect a match.
+      const productLines = plainMatches.map(({ productName, quantity, matchedProduct: product }) => ({
+        productName, quantity,
+        product: product && { id: product.id, name: product.name, lbs: product.lbs, group_id: product.group_id }
+      }));
+      const bundlePreviewToken = createHash('sha256').update(JSON.stringify({
+        tenantId, csvText, productionDate, formatId, bundleHandling, bundleLines, skippedBundles, productLines
+      })).digest('hex');
       const response = {matches,unmatched,total:matches.length,nameChanges,bundleLines,bundleErrors,bundlePreviewToken,skippedBundles};
       if (body.confirm !== true) return json(response);
       if (bundleErrors.length) throw new ValidationError('Resolve every bundle issue and preview again before importing.');
       // A rename can remove the last bundle match between preview and confirmation.
       const checkPreview = body.bundlePreviewToken !== undefined || bundleLines.length > 0 || skippedBundles.length > 0;
       if (checkPreview && body.bundlePreviewToken !== bundlePreviewToken) {
-        return json({ error: 'Bundle contents or import input changed. Preview again before importing.' }, { status: 409 });
+        return json({ error: 'Product matches, bundle contents or import input changed. Preview again before importing.' }, { status: 409 });
       }
       const importId = newId('import');
       const matched = plainMatches.filter(m=>m.matchedProduct);
