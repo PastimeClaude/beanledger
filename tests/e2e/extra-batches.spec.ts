@@ -1,4 +1,5 @@
-import { test, expect, TEST_USER } from './fixtures';
+import { Client } from 'pg';
+import { test, expect, TEST_DATABASE_URL, TEST_USER } from './fixtures';
 import type { APIRequestContext, Page } from '@playwright/test';
 
 const DAY = '2026-12-28';
@@ -105,4 +106,53 @@ test('finishing the day carries the extra coffee into the next day and locks the
   await expect(done.getByRole('button', { name: /extra batch of Mexico/ })).toHaveCount(0);
   await expect(done).toContainText('3 planned · +1 extra');
   expect((await page.request.put('/api/extra-batches', { data: { production_date: DAY, group_id: mexico.id, extra: 2 } })).status()).toBe(409);
+});
+
+test('deleting a day clears extras and rejects edits until the date is recreated', async ({ page }) => {
+  const api = page.request;
+  const { mexico } = await setup(api);
+  const data = { production_date: DAY, group_id: mexico.id, extra: 2 };
+  expect((await api.put('/api/extra-batches', { data })).ok()).toBe(true);
+  expect((await api.delete(`/api/production-days/${DAY}`)).ok()).toBe(true);
+  expect((await api.put('/api/extra-batches', { data })).status()).toBe(404);
+  expect((await api.post('/api/production-days', { data: { production_date: DAY, status: 'scheduled' } })).ok()).toBe(true);
+  expect(await (await api.get(`/api/extra-batches?date=${DAY}`)).json()).toEqual([]);
+  expect((await api.put('/api/extra-batches', { data })).ok()).toBe(true);
+});
+
+test('completion locks out concurrent batch changes and preserves the snapshot', async ({ page }) => {
+  const api = page.request;
+  const { mexico } = await setup(api);
+  const edit = (extra: number) => api.put('/api/extra-batches', {
+    data: { production_date: DAY, group_id: mexico.id, extra }
+  });
+  expect((await edit(1)).ok()).toBe(true);
+
+  const db = new Client({ connectionString: TEST_DATABASE_URL });
+  await db.connect();
+  try {
+    // Pause completion after it locks the day but before it commits the snapshot.
+    await db.query('BEGIN');
+    await db.query('LOCK TABLE production_summaries IN ACCESS EXCLUSIVE MODE');
+    const finish = api.patch(`/api/production-days/${DAY}`, { data: { status: 'completed' } });
+    // Observe the actual blocking chain instead of relying on timing.
+    const blockedBy = async (pid: number) => (await db.query(
+      'SELECT DISTINCT pid FROM pg_locks WHERE NOT granted AND $1 = ANY(pg_blocking_pids(pid))', [pid]
+    )).rows.map(row => row.pid);
+    const blocker = (await db.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+    await expect.poll(() => blockedBy(blocker)).toHaveLength(1);
+    const [finisher] = await blockedBy(blocker);
+    const late = edit(2);
+    await expect.poll(() => blockedBy(finisher)).toHaveLength(1);
+    await db.query('ROLLBACK');
+
+    expect((await finish).status()).toBe(200);
+    expect((await late).status()).toBe(409);
+    const rows = await (await api.get(`/api/extra-batches?date=${DAY}`)).json();
+    expect(rows).toMatchObject([{ group_id: mexico.id, extra: 1 }]);
+    const snapshot = await db.query('SELECT summary FROM production_summaries WHERE production_date = $1', [DAY]);
+    expect(snapshot.rows[0].summary.extraBatches).toEqual(rows);
+  } finally {
+    await db.end();
+  }
 });

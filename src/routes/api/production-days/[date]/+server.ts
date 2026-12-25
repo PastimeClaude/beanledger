@@ -96,6 +96,7 @@ export const DELETE: RequestHandler = async ({ params, locals }) => {
       await client.query('DELETE FROM orders WHERE production_date = $1 AND tenant_id = $2', [date, tenantId]);
       await client.query('DELETE FROM imports WHERE production_date = $1 AND tenant_id = $2', [date, tenantId]);
       await client.query('DELETE FROM production_summaries WHERE production_date = $1 AND tenant_id = $2', [date, tenantId]);
+      await client.query('DELETE FROM extra_batches WHERE production_date = $1 AND tenant_id = $2', [date, tenantId]);
       await client.query('DELETE FROM production_days WHERE production_date = $1 AND tenant_id = $2', [date, tenantId]);
       return true;
     });

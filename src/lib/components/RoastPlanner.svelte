@@ -278,7 +278,7 @@
     return out;
   }
 
-  const extrasLocked = $derived(dayStatus === 'completed');
+  const extrasLocked = $derived(dayStatus === null || dayStatus === 'completed');
 
   async function setExtra(groupId: string, value: number, componentId?: string) {
     const key = leftoverKey(groupId, componentId);

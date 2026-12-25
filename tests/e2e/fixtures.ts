@@ -4,7 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { MAIL_OUTBOX } from '../../playwright.config';
 
-const TEST_DATABASE_URL =
+export const TEST_DATABASE_URL =
   'postgresql://beanledger:beanledger@localhost:5433/beanledger_test';
 
 export const TEST_USER = {
