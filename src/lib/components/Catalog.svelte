@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import ProductPicker from './ProductPicker.svelte';
   import InfoPopover from './InfoPopover.svelte';
+  import DeleteCatalogItem from './DeleteCatalogItem.svelte';
   import Bundles from './Bundles.svelte';
   import PackagingChoice from '$lib/components/PackagingChoice.svelte';
   import { packagingFields } from '$lib/packaging-choice';
@@ -188,8 +189,25 @@
     }
   }
 
-  async function archiveProduct(id: string) {
-    if (!confirm('Archive this product?')) return;
+  /** The product or group open in the delete dialog. */
+  let deleting = $state<{ kind: 'product' | 'group'; id: string; name: string; active: boolean } | null>(null);
+
+  async function afterDelete() {
+    deleting = null;
+    await loadData();
+    onUpdate();
+  }
+
+  async function archiveFromDelete() {
+    const target = deleting;
+    deleting = null;
+    if (!target) return;
+    if (target.kind === 'product') await archiveProduct(target.id, true);
+    else await archiveGroup(target.id, true);
+  }
+
+  async function archiveProduct(id: string, confirmed = false) {
+    if (!confirmed && !confirm('Archive this product?')) return;
 
     try {
       const res = await fetch(`/api/products?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
@@ -208,8 +226,8 @@
     }
   }
 
-  async function archiveGroup(id: string) {
-    if (!confirm('Archive this roast group and all its products?')) return;
+  async function archiveGroup(id: string, confirmed = false) {
+    if (!confirmed && !confirm('Archive this roast group and all its products?')) return;
 
     try {
       const res = await fetch(`/api/groups?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
@@ -693,6 +711,9 @@
                       <button class="edit-button" onclick={() => openEditProductForm(product)}>
                         Edit
                       </button>
+                      <button class="row-delete" aria-label="Delete {product.name}" onclick={() => (deleting = { kind: 'product', id: product.id, name: product.name, active: product.active })}>
+                        Delete
+                      </button>
                     </div>
                   </td>
                 </tr>
@@ -766,6 +787,9 @@
                     <div class="action-buttons">
                       <button class="edit-button" onclick={() => openEditGroupForm(group)}>
                         Edit
+                      </button>
+                      <button class="row-delete" aria-label="Delete {group.label}" onclick={() => (deleting = { kind: 'group', id: group.id, name: group.label, active: group.active })}>
+                        Delete
                       </button>
                     </div>
                   </td>
@@ -1139,6 +1163,11 @@
   </div>
 {/if}
 
+{#if deleting}
+  <DeleteCatalogItem kind={deleting.kind} id={deleting.id} name={deleting.name} active={deleting.active}
+    onDeleted={afterDelete} onArchive={archiveFromDelete} onCancel={() => (deleting = null)} />
+{/if}
+
 </div>
 
 <style>
@@ -1360,6 +1389,18 @@
     display: flex;
     gap: 6px;
   }
+
+  .row-delete {
+    padding: 4px 10px;
+    background: none;
+    border: 1px solid var(--danger);
+    border-radius: 0;
+    color: var(--danger);
+    font-size: 10px;
+    cursor: pointer;
+    font-family: var(--font-family);
+  }
+  .row-delete:hover { background: var(--danger); color: var(--text-inverse); }
 
   .edit-button {
     padding: 4px 10px;

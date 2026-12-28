@@ -1,6 +1,7 @@
 import type { PoolClient } from 'pg';
 import { matchingProductNames } from '$lib/server/catalog-duplicates';
 import { json } from '@sveltejs/kit';
+import { blockedReason, deleteImpact } from '$lib/server/catalog-delete';
 import type { RequestHandler } from './$types';
 import { packagingChoice } from '$lib/server/product-packaging';
 import { query, withTransaction } from '$lib/db';
@@ -127,6 +128,21 @@ export const DELETE: RequestHandler = async ({ url, locals }) => {
   const tenantId = locals.tenant.id;
   return handle('Archive product', async () => {
     const id = paramId(url.searchParams.get('id'), 'id');
+    // ?permanent=true deletes it for good, with its orders, for something made
+    // by accident. It's refused while a bundle lineup still uses it.
+    if (url.searchParams.get('permanent') === 'true') {
+      const outcome = await withTransaction(async (client) => {
+        const exists = await client.query('SELECT 1 FROM products WHERE id = $1 AND tenant_id = $2 FOR UPDATE', [id, tenantId]);
+        if (!exists.rows.length) return { status: 404, error: 'Product not found' };
+        const impact = await deleteImpact(client, tenantId, { product: id });
+        const blocked = blockedReason(impact);
+        if (blocked) return { status: 409, error: blocked };
+        await client.query('DELETE FROM products WHERE id = $1 AND tenant_id = $2', [id, tenantId]);
+        return { status: 200, impact };
+      });
+      if (outcome.status !== 200) return json({ error: outcome.error }, { status: outcome.status });
+      return json({ success: true, deleted: outcome.impact });
+    }
     const outcome = await withTransaction(async (client) => {
       const exists = await client.query(
         'SELECT 1 FROM products WHERE id = $1 AND tenant_id = $2 FOR UPDATE',

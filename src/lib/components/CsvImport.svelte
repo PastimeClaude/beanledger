@@ -123,7 +123,11 @@
     };
   }
 
+  /** Lines whose add is saving. A second click waits instead of creating a duplicate. */
+  let savingSkus = $state<Set<string>>(new Set());
+
   async function confirmAddSku(productName: string) {
+    if (savingSkus.has(productName)) return;
     const formData = addingSkus[productName];
     if (formData?.mode === 'create' && !formData.packaging) { error = 'Choose packaging or Untracked / bulk'; return; }
     if (!formData) {
@@ -132,6 +136,7 @@
     }
 
     error = '';
+    savingSkus = new Set(savingSkus).add(productName);
 
     try {
       if (formData.mode === 'map') {
@@ -192,6 +197,9 @@
           }
 
           groupId = (await groupRes.json()).id;
+          // If a later step fails, a retry uses this group instead of making another.
+          formData.creatingNewGroup = false;
+          formData.groupId = groupId;
           await loadGroups();
         }
 
@@ -231,7 +239,7 @@
 
         // If the clean name differs from the CSV name, create an alias
         if (cleanName.toLowerCase() !== productName.toLowerCase()) {
-          await fetch('/api/aliases', {
+          const aliasOut = await fetch('/api/aliases', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -240,18 +248,29 @@
               active: true
             })
           });
+          if (!aliasOut.ok) {
+            // The product exists now, so switch the form to mapping onto it.
+            formData.mode = 'map';
+            formData.mapToProductId = productId;
+            await loadProducts();
+            error = `Created "${cleanName}" but couldn't link "${productName}" to it. Try Create Alias again.`;
+            return;
+          }
         }
       }
 
-      // Remove from adding state
+      // Close the form as soon as it's saved, then re-run the preview to
+      // pick up the new product or alias.
       const { [productName]: _, ...rest } = addingSkus;
       addingSkus = rest;
-
-      // Re-run preview to pick up the new product/alias
       await handlePreview();
     } catch (err) {
       error = `Failed: ${err instanceof Error ? err.message : String(err)}`;
       console.error('Error:', err);
+    } finally {
+      const next = new Set(savingSkus);
+      next.delete(productName);
+      savingSkus = next;
     }
   }
 
@@ -679,8 +698,10 @@
                   {/if}
 
                   <div class="form-actions">
-                    <button type="button" class="btn-confirm" disabled={formData.mode === 'create' && !formData.packaging} onclick={() => confirmAddSku(match.productName)}>
-                      {#if formData.mode === 'map'}
+                    <button type="button" class="btn-confirm" disabled={savingSkus.has(match.productName) || (formData.mode === 'create' && !formData.packaging)} aria-busy={savingSkus.has(match.productName)} onclick={() => confirmAddSku(match.productName)}>
+                      {#if savingSkus.has(match.productName)}
+                        Saving…
+                      {:else if formData.mode === 'map'}
                         Create Alias
                       {:else if formData.creatingNewGroup}
                         Create Group, Product & Alias
@@ -690,7 +711,7 @@
                         Create Product
                       {/if}
                     </button>
-                    <button type="button" class="btn-cancel" onclick={() => cancelAddSku(match.productName)}>
+                    <button type="button" class="btn-cancel" disabled={savingSkus.has(match.productName)} onclick={() => cancelAddSku(match.productName)}>
                       Cancel
                     </button>
                   </div>
