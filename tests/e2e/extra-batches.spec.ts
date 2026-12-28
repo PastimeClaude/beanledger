@@ -48,7 +48,7 @@ test('extra batches add to the batch count, the predicted leftover and the pick 
   await expect(mexico.getByRole('group', { name: 'Mexico Gorgonio Lopez batches' })).toContainText('4');
   await expect(mexico).toContainText('3 planned · +1 extra');
   await expect(mexico).toContainText('31.00 lb');
-  await expect(mexico).toContainText('+17.00 lb from extra');
+  await expect(mexico).not.toContainText('from extra');
 
   // Roasting ahead on a coffee the orders cover from stock.
   await expect(kenya).toContainText('1.00 lb');
@@ -58,7 +58,7 @@ test('extra batches add to the batch count, the predicted leftover and the pick 
   // Post-roast blends take extras per component.
   const brazil = plan.getByRole('row').filter({ has: page.getByRole('rowheader', { name: /Brazil Cerrado/ }) });
   await brazil.getByRole('button', { name: 'Add an extra batch of Woodlawn Blend: Brazil Cerrado' }).click();
-  await expect(brazil).toContainText('+17.00 lb from extra');
+  await expect(brazil.getByRole('group', { name: 'Woodlawn Blend: Brazil Cerrado batches' })).toContainText('2');
   await expect(plan.getByRole('row').filter({ has: page.getByRole('rowheader', { name: /^Woodlawn Blend/ }) })).toContainText('+1 extra on components');
 
   // The extras save with the day.
