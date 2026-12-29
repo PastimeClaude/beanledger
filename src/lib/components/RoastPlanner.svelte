@@ -426,7 +426,8 @@
               {#if calc.needed > 0 && calc.roastLossPct > 0 && calc.blendMethod !== 'post'}<small>green ({calc.roastLossPct}% loss)</small>{:else if calc.needed > 0 && calc.blendMethod === 'post'}<small>green, all components</small>{/if}
             </td>
             <td role="cell" class="predicted" class:has-extra={calc.blendMethod !== 'post' && calc.extraBatches > 0}><span class="mobile-label" aria-hidden="true">Pred. leftover</span>{calc.needed > 0 || calc.blendMethod === 'post' || calc.extraBatches > 0 ? formatWeight(calc.predictedLeftover, $units) : calc.totalLbs > 0 ? formatWeight((leftovers[group.id] ?? 0) - calc.totalLbs, $units) : '—'}
-              {#if calc.needed <= 0 && calc.extraBatches === 0 && calc.totalLbs > 0 && calc.blendMethod !== 'post'}<small>From stock</small>{/if}
+              {#if calc.blendMethod !== 'post' && calc.extraBatches > 0}<small>+{formatWeight(calc.extraRoasted, $units)} from extra</small>
+              {:else if calc.needed <= 0 && calc.totalLbs > 0 && calc.blendMethod !== 'post'}<small>From stock</small>{/if}
               {#if calc.blendMethod === 'post'}<small>Blended</small>{/if}
             </td>
             <td role="cell" class="batch-count"><span class="mobile-label" aria-hidden="true">Batches</span>
@@ -448,7 +449,7 @@
               <td role="cell" class:needed={component.needed > 0}><span class="mobile-label" aria-hidden="true">Needed</span>{component.needed > 0 ? formatWeight(component.needed, $units) : '—'}
                 {#if component.needed > 0 && component.roastLossPct !== calc.roastLossPct}<small>green ({component.roastLossPct}% loss)</small>{/if}</td>
               <td role="cell" class="predicted" class:has-extra={component.extraBatches > 0}><span class="mobile-label" aria-hidden="true">Pred. leftover</span>{calc.totalLbs > 0 || component.extraBatches > 0 ? formatWeight(component.predictedLeftover, $units) : '—'}
-</td>
+                {#if component.extraBatches > 0}<small>+{formatWeight(component.extraRoasted, $units)} from extra</small>{/if}</td>
               <td role="cell" class="batch-count"><span class="mobile-label" aria-hidden="true">Batches</span>{@render batchStepper(group.id, `${group.label}: ${component.name}`, component.plannedBatches, component.extraBatches, component.id)}</td>
             </tr>
           {/each}
