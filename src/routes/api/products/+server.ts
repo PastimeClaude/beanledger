@@ -61,10 +61,22 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     // A client-chosen id makes a retry safe: if the first POST committed and
     // its answer was lost, the retry gets that product back instead of a
     // duplicate-name refusal.
+    // It only counts as the same save when the fields match: a retry with
+    // edits must not quietly carry on with the first version.
     const clientId = optionalId(body);
     if (clientId) {
-      const saved = await query('SELECT * FROM products WHERE id = $1 AND tenant_id = $2', [clientId, tenantId]);
-      if (saved.rows[0]) return json({ ...saved.rows[0], already_created: true }, { status: 200 });
+      const saved = await query<Product>('SELECT * FROM products WHERE id = $1 AND tenant_id = $2', [clientId, tenantId]);
+      if (saved.rows[0]) {
+        const row = saved.rows[0];
+        const choice = await packagingChoice(body, tenantId);
+        const same = row.name === requireString(body, 'name')
+          && Math.abs(Number(row.lbs) - requireNumber(body, 'lbs', { min: 0, max: 1000 })) < 1e-9
+          && row.group_id === requireId(body, 'group_id')
+          && (choice === null || (row.packaging_mode === choice.mode && (row.packaging_type_id ?? null) === choice.id))
+          && row.include_in_pick_list === optionalBoolean(body, 'include_in_pick_list', true);
+        if (!same) return json({ error: 'This product was already saved with different details.', code: 'saved_differs', saved: row }, { status: 409 });
+        return json({ ...row, already_created: true }, { status: 200 });
+      }
     }
     const name = requireString(body, 'name');
     const matches = await matchingProductNames(tenantId, name);

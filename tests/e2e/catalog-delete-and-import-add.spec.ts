@@ -356,3 +356,75 @@ test('a product name that already exists is shown and only used once the roaster
   expect(aliases.map((x: { product_id: string }) => x.product_id)).toEqual([existing.id]);
   expect((await (await api.get('/api/products')).json()).filter((p: { name: string }) => p.name.startsWith('Kenya'))).toHaveLength(1);
 });
+
+test('a retry with edits after a lost answer shows what was saved and lets the roaster choose', async ({ page }) => {
+  const api = page.request;
+  await login(api);
+  await api.post('/api/csv-formats', { data: { name: 'Shop', config: { productNameColumn: 'Name', quantityColumn: 'Qty' } } });
+  let productPosts = 0;
+  let groupPosts = 0;
+  // Both first saves commit and lose their answers.
+  await page.route(/\/api\/products$/, async (route) => {
+    if (route.request().method() === 'POST' && productPosts++ === 0) { await route.fetch(); return route.abort('connectionreset'); }
+    await route.continue();
+  });
+  await page.route(/\/api\/groups$/, async (route) => {
+    if (route.request().method() === 'POST' && groupPosts++ === 0) { await route.fetch(); return route.abort('connectionreset'); }
+    await route.continue();
+  });
+  const row = await previewKenya(page);
+  await row.getByRole('button', { name: 'Add Product' }).click();
+  await row.locator('select.group-select').selectOption('__new__');
+  await row.getByRole('combobox', { name: 'Packaging' }).selectOption('untracked');
+  await row.getByRole('button', { name: 'Create Group, Product & Alias' }).click();
+  await expect(row.getByRole('alert')).toContainText('saving the group');
+
+  // Edit the roast loss, retry: the saved group differs, so nothing goes on silently.
+  await row.getByLabel('Roast Loss %:').fill('18');
+  await row.getByRole('button', { name: 'Create Group, Product & Alias' }).click();
+  const savedGroup = row.getByRole('group', { name: 'Already saved group' });
+  await expect(savedGroup).toContainText('15% loss');
+  await expect(savedGroup).toContainText('18% loss');
+  await savedGroup.getByRole('button', { name: 'Save my changes' }).click();
+
+  // Then the product save loses its answer. Change the weight and retry.
+  await expect(row.getByRole('alert')).toContainText('saving the product');
+  await row.getByLabel(/^Weight/).fill('5');
+  await row.getByRole('button', { name: /Create Product/ }).click();
+  const savedProduct = row.getByRole('group', { name: 'Already saved product' });
+  await expect(savedProduct).toContainText('0.75 lb');
+  await expect(savedProduct).toContainText('5.00 lb');
+  await savedProduct.getByRole('button', { name: 'Keep what was saved' }).click();
+  await expect(page.locator('.unmatched-product').filter({ hasText: 'Kenya Kahawa Tamu 12oz' })).toHaveCount(0);
+
+  const groups = (await (await api.get('/api/groups')).json()).filter((g: { label: string }) => g.label.startsWith('Kenya Kahawa Tamu'));
+  expect(groups).toHaveLength(1);
+  expect(Number(groups[0].roast_loss_pct)).toBe(18);
+  const products = (await (await api.get('/api/products')).json()).filter((p: { name: string }) => p.name.startsWith('Kenya'));
+  expect(products).toHaveLength(1);
+  expect(Number(products[0].lbs)).toBeCloseTo(0.75, 6);
+});
+
+test('an archived product with the same name can be seen but not used, and no alias is made', async ({ page }) => {
+  const api = page.request;
+  await login(api);
+  await api.post('/api/csv-formats', { data: { name: 'Shop', config: { productNameColumn: 'Name', quantityColumn: 'Qty' } } });
+  const group = await (await api.post('/api/groups', { data: { label: 'Kenya Kahawa Tamu', batch_type: 'standard', type: 'single_origin', roast_loss_pct: 15 } })).json();
+  const archived = await (await api.post('/api/products', { data: { name: 'Kenya Kahawa Tamu - 12oz', group_id: group.id, lbs: 0.75, packaging_mode: 'untracked' } })).json();
+  expect((await api.delete(`/api/products?id=${archived.id}`)).ok()).toBe(true);
+
+  const row = await previewKenya(page);
+  await row.getByRole('button', { name: 'Add Product' }).click();
+  await row.locator('select.group-select').selectOption(group.id);
+  await row.getByLabel('Product Name:').fill('Kenya Kahawa Tamu - 12oz');
+  await row.getByRole('combobox', { name: 'Packaging' }).selectOption('untracked');
+  await row.getByRole('button', { name: /Create Product/ }).click();
+  const conflict = row.getByRole('group', { name: 'Existing product Kenya Kahawa Tamu - 12oz' });
+  await expect(conflict).toContainText('Archived');
+  await expect(conflict).toContainText('Restore it in Catalog under Archived');
+  await expect(conflict.getByRole('button', { name: /^Use / })).toBeDisabled();
+  expect(await (await api.get('/api/aliases')).json()).toHaveLength(0);
+  // The server refuses it too.
+  expect((await api.post('/api/aliases', { data: { alias_name: 'Kenya Kahawa Tamu 12oz', product_id: archived.id } })).status()).toBe(409);
+  expect(await (await api.get('/api/aliases')).json()).toHaveLength(0);
+});

@@ -43,10 +43,20 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     const body = await readBody(request);
     // A client-chosen id makes a retry safe: labels aren't unique, so without
     // it a retry after a lost answer would make a second group.
+    // It only counts as the same save when the settings match: a retry with
+    // edits must not quietly carry on with the first version.
     const clientId = optionalId(body);
     if (clientId) {
-      const saved = await query('SELECT * FROM roast_groups WHERE id = $1 AND tenant_id = $2', [clientId, locals.tenant!.id]);
-      if (saved.rows[0]) return json({ ...saved.rows[0], already_created: true }, { status: 200 });
+      const saved = await query<RoastGroup>('SELECT * FROM roast_groups WHERE id = $1 AND tenant_id = $2', [clientId, locals.tenant!.id]);
+      if (saved.rows[0]) {
+        const row = saved.rows[0];
+        const same = row.label === requireString(body, 'label')
+          && row.batch_type === requireString(body, 'batch_type', 64)
+          && Math.abs(Number(row.roast_loss_pct) - requireNumber(body, 'roast_loss_pct', { min: 0, max: 50 })) < 1e-9
+          && row.type === requireEnum(body, 'type', GROUP_TYPES);
+        if (!same) return json({ error: 'This group was already saved with different settings.', code: 'saved_differs', saved: row }, { status: 409 });
+        return json({ ...row, already_created: true }, { status: 200 });
+      }
     }
     const id = clientId ?? newId('group');
     const type = requireEnum(body, 'type', GROUP_TYPES);
