@@ -363,13 +363,16 @@ test('a retry with edits after a lost answer shows what was saved and lets the r
   await api.post('/api/csv-formats', { data: { name: 'Shop', config: { productNameColumn: 'Name', quantityColumn: 'Qty' } } });
   let productPosts = 0;
   let groupPosts = 0;
-  // Both first saves commit and lose their answers.
+  let groupPuts = 0;
+  // Both first saves commit and lose their answers. The first group update
+  // never reaches the server.
   await page.route(/\/api\/products$/, async (route) => {
     if (route.request().method() === 'POST' && productPosts++ === 0) { await route.fetch(); return route.abort('connectionreset'); }
     await route.continue();
   });
   await page.route(/\/api\/groups$/, async (route) => {
     if (route.request().method() === 'POST' && groupPosts++ === 0) { await route.fetch(); return route.abort('connectionreset'); }
+    if (route.request().method() === 'PUT' && groupPuts++ === 0) return route.abort('connectionreset');
     await route.continue();
   });
   const row = await previewKenya(page);
@@ -383,8 +386,12 @@ test('a retry with edits after a lost answer shows what was saved and lets the r
   await row.getByLabel('Roast Loss %:').fill('18');
   await row.getByRole('button', { name: 'Create Group, Product & Alias' }).click();
   const savedGroup = row.getByRole('group', { name: 'Already saved group' });
-  await expect(savedGroup).toContainText('15% loss');
-  await expect(savedGroup).toContainText('18% loss');
+  // Only what changed is listed.
+  await expect(savedGroup.getByRole('row', { name: 'Roast loss 15% 18%' })).toBeVisible();
+  await expect(savedGroup.getByRole('rowheader')).toHaveText(['Roast loss']);
+  await savedGroup.getByRole('button', { name: 'Save my changes' }).click();
+  // That update was dropped: the line says so and keeps the choice.
+  await expect(row.getByRole('alert')).toContainText('The connection dropped while saving your changes to the group');
   await savedGroup.getByRole('button', { name: 'Save my changes' }).click();
 
   // Then the product save loses its answer. Change the weight and retry.
@@ -392,14 +399,15 @@ test('a retry with edits after a lost answer shows what was saved and lets the r
   await row.getByLabel(/^Weight/).fill('5');
   await row.getByRole('button', { name: /Create Product/ }).click();
   const savedProduct = row.getByRole('group', { name: 'Already saved product' });
-  await expect(savedProduct).toContainText('0.75 lb');
-  await expect(savedProduct).toContainText('5.00 lb');
+  await expect(savedProduct.getByRole('row', { name: 'Weight 0.75 lb 5.00 lb' })).toBeVisible();
+  await expect(savedProduct.getByRole('rowheader')).toHaveText(['Weight']);
   await savedProduct.getByRole('button', { name: 'Keep what was saved' }).click();
   await expect(page.locator('.unmatched-product').filter({ hasText: 'Kenya Kahawa Tamu 12oz' })).toHaveCount(0);
 
   const groups = (await (await api.get('/api/groups')).json()).filter((g: { label: string }) => g.label.startsWith('Kenya Kahawa Tamu'));
   expect(groups).toHaveLength(1);
   expect(Number(groups[0].roast_loss_pct)).toBe(18);
+  expect(groupPuts).toBe(2);
   const products = (await (await api.get('/api/products')).json()).filter((p: { name: string }) => p.name.startsWith('Kenya'));
   expect(products).toHaveLength(1);
   expect(Number(products[0].lbs)).toBeCloseTo(0.75, 6);
@@ -427,4 +435,33 @@ test('an archived product with the same name can be seen but not used, and no al
   // The server refuses it too.
   expect((await api.post('/api/aliases', { data: { alias_name: 'Kenya Kahawa Tamu 12oz', product_id: archived.id } })).status()).toBe(409);
   expect(await (await api.get('/api/aliases')).json()).toHaveLength(0);
+});
+
+test('the saved-versus-now comparison names the packaging and the roast group when those are what changed', async ({ page }) => {
+  const api = page.request;
+  await login(api);
+  await api.post('/api/csv-formats', { data: { name: 'Shop', config: { productNameColumn: 'Name', quantityColumn: 'Qty' } } });
+  const kenya = await (await api.post('/api/groups', { data: { label: 'Kenya Kahawa Tamu', batch_type: 'standard', type: 'single_origin', roast_loss_pct: 15 } })).json();
+  await api.post('/api/groups', { data: { label: 'Kenya Peaberry', batch_type: 'standard', type: 'single_origin', roast_loss_pct: 15 } });
+  await api.post('/api/packaging', { data: { label: 'Kraft 12oz', size_value: 12, size_unit: 'oz', on_hand_count: 50 } });
+  await api.post('/api/packaging', { data: { label: 'White 12oz', size_value: 12, size_unit: 'oz', on_hand_count: 50 } });
+  let productPosts = 0;
+  await page.route(/\/api\/products$/, async (route) => {
+    if (route.request().method() === 'POST' && productPosts++ === 0) { await route.fetch(); return route.abort('connectionreset'); }
+    await route.continue();
+  });
+  const row = await previewKenya(page);
+  await row.getByRole('button', { name: 'Add Product' }).click();
+  await row.locator('select.group-select').selectOption(kenya.id);
+  await row.getByRole('combobox', { name: 'Packaging' }).selectOption({ label: 'Kraft 12oz' });
+  await row.getByRole('button', { name: /Create Product/ }).click();
+  await expect(row.getByRole('alert')).toContainText('saving the product');
+  // Same name and weight: only the bag and the group differ.
+  await row.getByRole('combobox', { name: 'Packaging' }).selectOption({ label: 'White 12oz' });
+  await row.locator('select.group-select').selectOption({ label: 'Kenya Peaberry' });
+  await row.getByRole('button', { name: /Create Product/ }).click();
+  const saved = row.getByRole('group', { name: 'Already saved product' });
+  await expect(saved.getByRole('row', { name: 'Packaging Kraft 12oz White 12oz' })).toBeVisible();
+  await expect(saved.getByRole('row', { name: 'Roast group Kenya Kahawa Tamu Kenya Peaberry' })).toBeVisible();
+  await expect(saved.getByRole('rowheader')).toHaveText(['Roast group', 'Packaging']);
 });

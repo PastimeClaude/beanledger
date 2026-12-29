@@ -68,6 +68,7 @@
     await loadProducts();
     await loadBatchTypes();
     await loadCsvFormats();
+    await loadPackagingNames();
     const bundleResponse = await fetch('/api/bundles');
     if (bundleResponse.ok) hasBundles = (await bundleResponse.json()).bundles.length > 0;
 
@@ -144,8 +145,46 @@
   /** Products a CSV line can link to: imports only match active products in active groups. */
   const usableProduct = (p: Product | undefined) => !!p && p.active && !!groups.find((g) => g.id === p.group_id)?.active;
 
-  const packagingLabel = (p: { packaging_mode?: string | null }) =>
-    p.packaging_mode === 'untracked' ? 'Untracked / bulk' : p.packaging_mode === 'tracked' ? 'Tracked packaging' : 'Packaging not set';
+  /** Packaging types by id, for naming a tracked product's bag. */
+  let packagingNames = $state<Record<string, string>>({});
+  async function loadPackagingNames() {
+    try {
+      const res = await fetch('/api/packaging');
+      if (!res.ok) return;
+      const list: { id: string; label: string }[] = (await res.json()).packaging ?? [];
+      packagingNames = Object.fromEntries(list.map((p) => [p.id, p.label]));
+    } catch { /* names fall back to "Tracked packaging" */ }
+  }
+
+  const packagingLabel = (p: { packaging_mode?: string | null; packaging_type_id?: string | null }) =>
+    p.packaging_mode === 'untracked' ? 'Untracked / bulk'
+      : p.packaging_mode === 'tracked' ? (p.packaging_type_id && packagingNames[p.packaging_type_id]) || 'Tracked packaging'
+      : 'Packaging not set';
+
+  /** The product fields that differ between what was saved and the form now. */
+  function productDiffs(saved: Product, form: AddSkuForm): { field: string; saved: string; now: string }[] {
+    const pack = packagingFields(form.packaging);
+    const groupName = (id: string) => groups.find((g) => g.id === id)?.label ?? 'Unknown group';
+    const rows = [
+      { field: 'Name', saved: saved.name, now: form.cleanName.trim() },
+      { field: 'Weight', saved: formatWeight(Number(saved.lbs), $units), now: formatWeight(form.lbs, $units) },
+      { field: 'Roast group', saved: groupName(saved.group_id), now: groupName(form.groupId) },
+      { field: 'Packaging', saved: packagingLabel(saved), now: packagingLabel(pack) },
+      { field: 'Pick list', saved: saved.include_in_pick_list === false ? 'Left off' : 'Included', now: form.excludeFromPickList ? 'Left off' : 'Included' }
+    ];
+    return rows.filter((r) => r.saved !== r.now);
+  }
+
+  /** The group settings that differ between what was saved and the form now. */
+  function groupDiffs(saved: RoastGroup, form: AddSkuForm): { field: string; saved: string; now: string }[] {
+    const rows = [
+      { field: 'Label', saved: saved.label, now: form.newGroupLabel },
+      { field: 'Batch size', saved: saved.batch_type, now: form.newGroupBatchType },
+      { field: 'Roast loss', saved: `${Number(saved.roast_loss_pct)}%`, now: `${form.newGroupRoastLoss}%` },
+      { field: 'Type', saved: groupTypeLabel(saved.type), now: groupTypeLabel(form.newGroupType) }
+    ];
+    return rows.filter((r) => r.saved !== r.now);
+  }
 
   const groupTypeLabel = (t: string) => (t === 'blend' ? 'Blend' : 'Single origin');
 
@@ -156,16 +195,23 @@
     if (!diff || !formData) return;
     const { [productName]: _d, ...restDiffs } = skuSavedDiffers;
     if (keep === 'mine') {
-      const res = diff.kind === 'group'
-        ? await fetch('/api/groups', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
-            ...diff.saved, label: formData.newGroupLabel, batch_type: formData.newGroupBatchType,
-            roast_loss_pct: formData.newGroupRoastLoss, type: formData.newGroupType }) })
-        : await fetch('/api/products', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
-            ...diff.saved, name: formData.cleanName.trim(), lbs: formData.lbs, group_id: formData.groupId,
-            include_in_pick_list: !formData.excludeFromPickList, ...packagingFields(formData.packaging) }) })
-          .catch(() => null);
-      if (!res || !res.ok) {
-        const msg = res ? (await res.json().catch(() => ({}))).error : null;
+      // One guard for both saves: a dropped connection on either one leaves
+      // the choice on the line with a retry message.
+      let res: Response;
+      try {
+        res = diff.kind === 'group'
+          ? await fetch('/api/groups', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+              ...diff.saved, label: formData.newGroupLabel, batch_type: formData.newGroupBatchType,
+              roast_loss_pct: formData.newGroupRoastLoss, type: formData.newGroupType }) })
+          : await fetch('/api/products', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+              ...diff.saved, name: formData.cleanName.trim(), lbs: formData.lbs, group_id: formData.groupId,
+              include_in_pick_list: !formData.excludeFromPickList, ...packagingFields(formData.packaging) }) });
+      } catch {
+        skuErrors = { ...skuErrors, [productName]: `The connection dropped while saving your changes to the ${diff.kind}. Try Save my changes again.` };
+        return;
+      }
+      if (!res.ok) {
+        const msg = (await res.json().catch(() => ({}))).error;
         skuErrors = { ...skuErrors, [productName]: msg || 'Could not save your changes. Try again.' };
         return;
       }
@@ -657,14 +703,18 @@
               {#if skuSavedDiffers[match.productName] && addingSkus[match.productName]}
                 {@const diff = skuSavedDiffers[match.productName]}
                 {@const form = addingSkus[match.productName]}
+                {@const changes = diff.kind === 'group' ? groupDiffs(diff.saved, form) : productDiffs(diff.saved, form)}
                 <div class="sku-conflict" role="group" aria-label="Already saved {diff.kind}">
-                  {#if diff.kind === 'group'}
-                    <span>Saved: <b>{diff.saved.label}</b> · {diff.saved.batch_type} · {Number(diff.saved.roast_loss_pct)}% loss · {groupTypeLabel(diff.saved.type)}</span>
-                    <span>Now: <b>{form.newGroupLabel}</b> · {form.newGroupBatchType} · {form.newGroupRoastLoss}% loss · {groupTypeLabel(form.newGroupType)}</span>
-                  {:else}
-                    <span>Saved: <b>{diff.saved.name}</b> · {formatWeight(diff.saved.lbs, $units)} · {packagingLabel(diff.saved)}</span>
-                    <span>Now: <b>{form.cleanName}</b> · {formatWeight(form.lbs, $units)} · {packagingLabel(packagingFields(form.packaging))}</span>
-                  {/if}
+                  <table class="sku-diff">
+                    <thead><tr><th scope="col">Changed</th><th scope="col">Saved</th><th scope="col">Now</th></tr></thead>
+                    <tbody>
+                      {#each changes as c (c.field)}
+                        <tr><th scope="row">{c.field}</th><td>{c.saved}</td><td>{c.now}</td></tr>
+                      {:else}
+                        <tr><td colspan="3">No differences now. Either choice keeps the same {diff.kind}.</td></tr>
+                      {/each}
+                    </tbody>
+                  </table>
                   <div class="sku-choice">
                     <button type="button" class="btn-cancel" onclick={() => resolveSaved(match.productName, 'saved')}>Keep what was saved</button>
                     <button type="button" class="btn-confirm" onclick={() => resolveSaved(match.productName, 'mine')}>Save my changes</button>
@@ -1187,6 +1237,9 @@
   .sku-conflict span { color: var(--text-muted); font-size: 12px; }
   .sku-conflict button { align-self: flex-start; }
   .sku-choice { display: flex; gap: 8px; flex-wrap: wrap; }
+  .sku-diff { border-collapse: collapse; font-size: 12px; }
+  .sku-diff th, .sku-diff td { text-align: left; padding: 4px 12px 4px 0; border-bottom: 1px solid var(--border); }
+  .sku-diff thead th { color: var(--text-muted); font-weight: 400; }
   .sku-note { margin: 0; font-size: 12px; }
   .unmatched-product {
     background: var(--bg);
