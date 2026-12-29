@@ -10,6 +10,9 @@ export type DeleteImpact = {
   products: number;
   /** Bundles whose current lineups use one of the products. These block the delete. */
   bundles: string[];
+  /** Bundles imported with one of the products, by name. Deleting would take
+   *  those component orders out of an imported bundle, so these block too. */
+  bundle_imports: string[];
   /** Identifies exactly which products and orders the numbers above cover.
    *  A delete must send it back, so nothing that arrived after the dialog
    *  opened is removed without being shown. */
@@ -38,17 +41,25 @@ export async function lockForDelete(client: Client, tenantId: string, target: De
   if ('group' in target) {
     const group = await client.query('SELECT 1 FROM roast_groups WHERE id = $1 AND tenant_id = $2 FOR UPDATE', [target.group, tenantId]);
     if (!group.rows.length) return false;
-    await productIds(client, tenantId, target, true);
+    await lockOrders(client, tenantId, await productIds(client, tenantId, target, true));
     return true;
   }
-  return (await productIds(client, tenantId, target, true)).length > 0;
+  const ids = await productIds(client, tenantId, target, true);
+  await lockOrders(client, tenantId, ids);
+  return ids.length > 0;
+}
+
+/** Lock the orders a delete would remove, so a date or quantity edit waits
+ *  for the recheck instead of slipping past it. */
+async function lockOrders(client: Client, tenantId: string, ids: string[]) {
+  if (ids.length) await client.query('SELECT id FROM orders WHERE tenant_id = $1 AND product_id = ANY($2::text[]) ORDER BY id FOR UPDATE', [tenantId, ids]);
 }
 
 export async function deleteImpact(client: Client, tenantId: string, target: DeleteTarget): Promise<DeleteImpact> {
   const ids = await productIds(client, tenantId, target, false);
   const orders = ids.length
-    ? (await client.query<{ id: string; production_date: string }>(
-        `SELECT id, production_date::text AS production_date FROM orders
+    ? (await client.query<{ id: string; production_date: string; qty: number; bundle_line_id: string | null }>(
+        `SELECT id, production_date::text AS production_date, qty, bundle_line_id FROM orders
          WHERE tenant_id = $1 AND product_id = ANY($2::text[]) ORDER BY id`,
         [tenantId, ids]
       )).rows
@@ -72,8 +83,19 @@ export async function deleteImpact(client: Client, tenantId: string, target: Del
         [tenantId, ids]
       )).rows.map((r) => r.name)
     : [];
+  const bundleImports = orders.some((o) => o.bundle_line_id)
+    ? (await client.query<{ name: string }>(
+        `SELECT DISTINCT b.name FROM orders o
+         JOIN bundle_import_lines l ON l.id = o.bundle_line_id AND l.tenant_id = o.tenant_id
+         JOIN bundles b ON b.id = l.bundle_id AND b.tenant_id = l.tenant_id
+         WHERE o.tenant_id = $1 AND o.product_id = ANY($2::text[]) ORDER BY b.name`,
+        [tenantId, ids]
+      )).rows.map((r) => r.name)
+    : [];
+  // Every order's date and quantity count, so moving or resizing one after
+  // the dialog opened is a change that needs a fresh confirmation.
   const fingerprint = createHash('sha256')
-    .update(JSON.stringify({ products: ids, orders: orders.map((o) => o.id) }))
+    .update(JSON.stringify({ products: ids, orders: orders.map((o) => [o.id, o.production_date, Number(o.qty)]) }))
     .digest('hex')
     .slice(0, 32);
   return {
@@ -81,12 +103,17 @@ export async function deleteImpact(client: Client, tenantId: string, target: Del
     roast_days: new Set(orders.map((o) => o.production_date)).size,
     products: 'group' in target ? ids.length : 0,
     bundles,
+    bundle_imports: bundleImports,
     fingerprint
   };
 }
 
 /** Plain-words reason a delete is blocked, or null when it can go ahead. */
 export function blockedReason(impact: DeleteImpact): string | null {
+  if (impact.bundle_imports.length) {
+    const names = impact.bundle_imports.map((n) => `“${n}”`).join(', ');
+    return `It was imported as part of ${names}. Deleting it would pull it out of ${impact.bundle_imports.length === 1 ? 'that bundle' : 'those bundles'} on past roast days. Delete those bundle imports from their roast days first, or archive it instead.`;
+  }
   if (!impact.bundles.length) return null;
   const names = impact.bundles.map((n) => `“${n}”`).join(', ');
   return `Used in the bundle ${impact.bundles.length === 1 ? 'lineup' : 'lineups'} for ${names}. Take it out of ${impact.bundles.length === 1 ? 'that lineup' : 'those lineups'} first.`;

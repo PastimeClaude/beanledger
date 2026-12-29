@@ -58,6 +58,14 @@ export const POST: RequestHandler = async ({ request, locals }) => {
   const tenantId = locals.tenant.id;
   return productWrite('Create product', async () => {
     const body = await readBody(request);
+    // A client-chosen id makes a retry safe: if the first POST committed and
+    // its answer was lost, the retry gets that product back instead of a
+    // duplicate-name refusal.
+    const clientId = optionalId(body);
+    if (clientId) {
+      const saved = await query('SELECT * FROM products WHERE id = $1 AND tenant_id = $2', [clientId, tenantId]);
+      if (saved.rows[0]) return json({ ...saved.rows[0], already_created: true }, { status: 200 });
+    }
     const name = requireString(body, 'name');
     const matches = await matchingProductNames(tenantId, name);
     if (matches.length) return json({error:'A product with this name already exists. Use it, restore it if archived, or choose a distinct name.', matches}, {status:409});
@@ -70,7 +78,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
          RETURNING *`,
         [
-          optionalId(body) ?? newId('prod'),
+          clientId ?? newId('prod'),
           name,
           requireNumber(body, 'lbs', { min: 0, max: 1000 }),
           groupId,

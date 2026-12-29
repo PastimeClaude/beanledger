@@ -41,7 +41,14 @@ export const POST: RequestHandler = async ({ request, locals }) => {
   if (!locals.tenant) return json({ error: 'Unauthorized' }, { status: 401 });
   return handle('Create group', async () => {
     const body = await readBody(request);
-    const id = optionalId(body) ?? newId('group');
+    // A client-chosen id makes a retry safe: labels aren't unique, so without
+    // it a retry after a lost answer would make a second group.
+    const clientId = optionalId(body);
+    if (clientId) {
+      const saved = await query('SELECT * FROM roast_groups WHERE id = $1 AND tenant_id = $2', [clientId, locals.tenant!.id]);
+      if (saved.rows[0]) return json({ ...saved.rows[0], already_created: true }, { status: 200 });
+    }
+    const id = clientId ?? newId('group');
     const type = requireEnum(body, 'type', GROUP_TYPES);
     const [method, components] = blendFields(body, type);
     const result = await query(

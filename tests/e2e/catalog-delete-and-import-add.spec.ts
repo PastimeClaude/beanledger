@@ -240,3 +240,119 @@ test('a dropped connection never leaves the delete dialog stuck, and checks whet
   await expect(page.getByRole('button', { name: 'Delete Rwanda copy 12oz' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Delete Rwanda copy 5lb' })).toBeVisible();
 });
+
+test('a product imported in a bundle stays protected after it is swapped out of the lineup', async ({ page }) => {
+  const api = page.request;
+  await login(api);
+  const format = await (await api.post('/api/csv-formats', { data: { name: 'Bundle CSV', config: { productNameColumn: 'Name', quantityColumn: 'Qty', aggregate: true } } })).json();
+  const group = await (await api.post('/api/groups', { data: { label: 'Burundi', batch_type: 'standard', type: 'single_origin', roast_loss_pct: 15 } })).json();
+  const mk = async (name: string) => (await api.post('/api/products', { data: { name, group_id: group.id, lbs: 0.25, packaging_mode: 'untracked' } })).json();
+  const a = await mk('Burundi A 4oz'), b = await mk('Burundi B 4oz'), c = await mk('Burundi C 4oz');
+  const bundle = await (await api.post('/api/bundles', { data: { name: 'Trio', contents_mode: 'fixed', quantity_mode: 'packs' } })).json();
+  await api.put('/api/bundles', { data: { id: bundle.id, components: [{ product_id: a.id, quantity: 1 }, { product_id: b.id, quantity: 1 }] } });
+  const input = { csvText: 'Name,Qty\nTrio,1', productionDate: DAY, formatId: format.id };
+  const preview = await (await api.post('/api/orders/import', { data: input })).json();
+  expect((await api.post('/api/orders/import', { data: { ...input, confirm: true, bundlePreviewToken: preview.bundlePreviewToken } })).ok()).toBe(true);
+  // Swap A out after the import.
+  const saved = (await (await api.get('/api/bundles')).json()).bundles.find((x: { id: string }) => x.id === bundle.id);
+  expect((await api.put('/api/bundles', { data: { id: bundle.id, base_revision_id: saved.revisions[0].id, components: [{ product_id: c.id, quantity: 1 }, { product_id: b.id, quantity: 1 }] } })).ok()).toBe(true);
+
+  const impact = await (await api.get(`/api/catalog/delete-impact?product=${a.id}`)).json();
+  expect(impact.bundles).toEqual([]);
+  expect(impact.blocked).toContain('imported as part of “Trio”');
+  expect((await api.delete(`/api/products?id=${a.id}&permanent=true&expect=${impact.fingerprint}`)).status()).toBe(409);
+  expect((await api.delete(`/api/groups?id=${group.id}&permanent=true&expect=${(await (await api.get(`/api/catalog/delete-impact?group=${group.id}`)).json()).fingerprint}`)).status()).toBe(409);
+  const orders = await (await api.get(`/api/orders?date=${DAY}`)).json();
+  expect(orders.filter((o: { product_id: string }) => o.product_id === a.id)).toHaveLength(1);
+
+  await openCatalog(page, 'Products');
+  await page.getByRole('button', { name: 'Delete Burundi A 4oz' }).click();
+  const dialog = page.getByRole('alertdialog', { name: "Can't delete this product" });
+  await expect(dialog).toContainText('Delete those bundle imports from their roast days first, or archive it instead.');
+  await expect(dialog.getByRole('button', { name: 'Archive instead' })).toBeVisible();
+});
+
+test('moving or resizing an order after the dialog opens needs a fresh confirmation', async ({ page }) => {
+  const api = page.request;
+  await login(api);
+  const group = await (await api.post('/api/groups', { data: { label: 'Honduras copy', batch_type: 'standard', type: 'single_origin', roast_loss_pct: 15 } })).json();
+  const product = await (await api.post('/api/products', { data: { name: 'Honduras copy 5lb', group_id: group.id, lbs: 5, packaging_mode: 'untracked' } })).json();
+  await api.post('/api/orders', { data: { product_id: product.id, qty: 1, production_date: DAY } });
+  const second = await (await api.post('/api/orders', { data: { product_id: product.id, qty: 1, production_date: DAY } })).json();
+
+  await openCatalog(page, 'Products');
+  await page.getByRole('button', { name: 'Delete Honduras copy 5lb' }).click();
+  const dialog = page.getByRole('alertdialog', { name: 'Delete product?' });
+  await expect(dialog).toContainText('2 orders on 1 roast day');
+  // Same orders, one moved to another day.
+  expect((await api.put('/api/orders', { data: { id: second.id, product_id: product.id, qty: 1, production_date: '2026-12-30' } })).ok()).toBe(true);
+  await dialog.getByRole('checkbox', { name: 'Delete, this was created by accident' }).check();
+  await dialog.getByRole('button', { name: 'Delete product' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('Something changed');
+  await expect(dialog).toContainText('2 orders on 2 roast days');
+
+  // A quantity change alone counts too.
+  const before = await (await api.get(`/api/catalog/delete-impact?product=${product.id}`)).json();
+  expect((await api.put('/api/orders', { data: { id: second.id, product_id: product.id, qty: 5, production_date: '2026-12-30' } })).ok()).toBe(true);
+  expect((await api.delete(`/api/products?id=${product.id}&permanent=true&expect=${before.fingerprint}`)).status()).toBe(409);
+  expect((await (await api.get('/api/products')).json()).some((p: { id: string }) => p.id === product.id)).toBe(true);
+});
+
+async function previewKenya(page: Page) {
+  await page.goto(`/planner?date=${DAY}`);
+  await page.waitForLoadState('networkidle');
+  await page.getByLabel('Format:', { exact: true }).selectOption({ label: 'Shop' });
+  await page.locator('input[type=file]').first().setInputFiles({ name: 'w.csv', mimeType: 'text/csv', buffer: Buffer.from('Name,Qty\nKenya Kahawa Tamu 12oz,2') });
+  await page.getByRole('button', { name: 'Preview Import', exact: true }).click();
+  return page.locator('.unmatched-product').filter({ hasText: 'Kenya Kahawa Tamu 12oz' });
+}
+
+test('a lost answer to the new group request never makes a second group', async ({ page }) => {
+  const api = page.request;
+  await login(api);
+  await api.post('/api/csv-formats', { data: { name: 'Shop', config: { productNameColumn: 'Name', quantityColumn: 'Qty' } } });
+  let groupPosts = 0;
+  // The first group POST commits, then its answer is dropped.
+  await page.route(/\/api\/groups$/, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    if (groupPosts++ === 0) { await route.fetch(); return route.abort('connectionreset'); }
+    await route.continue();
+  });
+  const row = await previewKenya(page);
+  await row.getByRole('button', { name: 'Add Product' }).click();
+  await row.locator('select.group-select').selectOption('__new__');
+  await row.getByRole('combobox', { name: 'Packaging' }).selectOption('untracked');
+  await row.getByRole('button', { name: 'Create Group, Product & Alias' }).click();
+  await expect(row.getByRole('alert')).toContainText('The connection dropped while saving the group');
+  await row.getByRole('button', { name: 'Create Group, Product & Alias' }).click();
+  await expect(page.locator('.unmatched-product').filter({ hasText: 'Kenya Kahawa Tamu 12oz' })).toHaveCount(0);
+  expect(groupPosts).toBe(2);
+  const groups = await (await api.get('/api/groups')).json();
+  expect(groups.filter((g: { label: string }) => g.label.startsWith('Kenya Kahawa Tamu'))).toHaveLength(1);
+});
+
+test('a product name that already exists is shown and only used once the roaster picks it', async ({ page }) => {
+  const api = page.request;
+  await login(api);
+  await api.post('/api/csv-formats', { data: { name: 'Shop', config: { productNameColumn: 'Name', quantityColumn: 'Qty' } } });
+  const group = await (await api.post('/api/groups', { data: { label: 'Kenya Kahawa Tamu', batch_type: 'standard', type: 'single_origin', roast_loss_pct: 15 } })).json();
+  // Same name, different weight: it must not be linked silently.
+  const existing = await (await api.post('/api/products', { data: { name: 'Kenya Kahawa Tamu - 12oz', group_id: group.id, lbs: 5, packaging_mode: 'untracked' } })).json();
+  const row = await previewKenya(page);
+  await row.getByRole('button', { name: 'Add Product' }).click();
+  await row.locator('select.group-select').selectOption(group.id);
+  await row.getByLabel('Product Name:').fill('Kenya Kahawa Tamu - 12oz');
+  await row.getByRole('combobox', { name: 'Packaging' }).selectOption('untracked');
+  await row.getByRole('button', { name: /Create Product/ }).click();
+
+  const conflict = row.getByRole('group', { name: 'Existing product Kenya Kahawa Tamu - 12oz' });
+  await expect(conflict).toContainText('5.00 lb');
+  await expect(row.getByRole('alert')).toContainText('already exists');
+  expect(await (await api.get('/api/aliases')).json()).toHaveLength(0);
+  await conflict.getByRole('button', { name: 'Use Kenya Kahawa Tamu - 12oz for “Kenya Kahawa Tamu 12oz”' }).click();
+  await row.getByRole('button', { name: 'Create Alias' }).click();
+  await expect(page.locator('.unmatched-product').filter({ hasText: 'Kenya Kahawa Tamu 12oz' })).toHaveCount(0);
+  const aliases = await (await api.get('/api/aliases')).json();
+  expect(aliases.map((x: { product_id: string }) => x.product_id)).toEqual([existing.id]);
+  expect((await (await api.get('/api/products')).json()).filter((p: { name: string }) => p.name.startsWith('Kenya'))).toHaveLength(1);
+});
