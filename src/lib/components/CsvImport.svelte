@@ -8,6 +8,7 @@
   import { onMount } from 'svelte';
   import type { NameChange } from '$lib/csv/formats/generic';
   import type { MatchResult } from '$lib/csv';
+  import { WHOLE_BEAN, grindNameFrom, type GrindQuestion } from '$lib/csv/grind';
   import { skuToGroupLabel, parseLbsFromSkuName } from '$lib/csv';
   import type { RoastGroup, BatchOverride, Product, CsvFormat } from '$lib/types';
   import { units } from '$lib/stores/units';
@@ -34,6 +35,10 @@
   let bundleHandling = $state<'expand'|'components'>('expand');
   let hasBundles = $state(false);
   let nameChanges = $state<NameChange[]>([]);
+  type OpenGrindQuestion = GrindQuestion & { key:string; records:number[]; names:string[] };
+  let grindQuestions = $state<OpenGrindQuestion[]>([]);
+  let answeringGrind = $state('');
+  let grindError = $state('');
   let stats = $state({ total: 0, matched: 0, fuzzy: 0, unmatched: 0 });
   let groups = $state<RoastGroup[]>([]);
   let products = $state<Product[]>([]);
@@ -62,6 +67,8 @@
   let isDragging = $state(false);
   let csvFormats = $state<CsvFormat[]>([]);
   let selectedFormatId = $state<string>('');
+  const formatGrinds = $derived(Object.keys(csvFormats.find(f=>f.id===selectedFormatId)?.config.grind?.words ?? {}));
+  const showGrind = $derived(!!preview?.some(m=>m.grindSource) || !!csvFormats.find(f=>f.id===selectedFormatId)?.config.grind);
 
   onMount(async () => {
     await loadGroups();
@@ -458,7 +465,7 @@
     }
   }
 
-  async function handlePreview() {
+  async function handlePreview(keepVisible = false) {
     if (!csvText.trim()) {
       error = 'Please upload a CSV file or paste CSV text';
       return;
@@ -466,7 +473,8 @@
 
     loading = true;
     error = '';
-    preview = null;
+    // A refresh after answering a grind question keeps the table in place.
+    if (!keepVisible) preview = null;
 
     try {
       const res = await fetch('/api/orders/import', {
@@ -494,6 +502,7 @@
       bundlePreviewToken = data.bundlePreviewToken ?? '';
       preview = data.matches;
       nameChanges = data.nameChanges ?? [];
+      grindQuestions = data.grindQuestions ?? [];
       stats = {
         total: data.total,
         matched: data.matches.filter((m: MatchResult) => m.confidence === 'exact' || m.confidence === 'alias').length,
@@ -504,6 +513,25 @@
       error = 'Network error';
     } finally {
       loading = false;
+    }
+  }
+
+  /** Save the answer to this format's grind words, then preview again with it. */
+  async function answerGrind(q:OpenGrindQuestion, answer:{grind:string}|{notGrind:true}) {
+    answeringGrind = q.key; grindError = '';
+    try {
+      const res = await fetch('/api/csv-formats/grind-words', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ formatId:selectedFormatId, spelling:q.raw, ...answer })
+      });
+      const data = await res.json().catch(()=>({}));
+      if (!res.ok) { grindError = data.error || 'Could not save that answer.'; return; }
+      csvFormats = csvFormats.map(f=>f.id===data.id ? data : f);
+      await handlePreview(true);
+    } catch {
+      grindError = 'The connection dropped while saving that answer. Try again.';
+    } finally {
+      answeringGrind = '';
     }
   }
 
@@ -614,7 +642,7 @@
       <div class="error">{error}</div>
     {/if}
 
-    <button type="button" onclick={handlePreview} disabled={loading || !csvText.trim()}>
+    <button type="button" onclick={() => handlePreview()} disabled={loading || !csvText.trim()}>
       {loading ? 'Processing...' : 'Preview Import'}
     </button>
   </div>
@@ -884,6 +912,39 @@
         </div>
       {/if}
 
+      {#if grindQuestions.length}
+        <section class="grind-questions" aria-label="Grind questions">
+          <p class="grind-questions-head"><strong>{grindQuestions.length} grind question{grindQuestions.length === 1 ? '' : 's'}</strong> Each answer is saved for this CSV format, so it's only asked once.</p>
+          {#each grindQuestions as q (q.key)}
+            <div class="grind-ask" class:unknown={q.kind === 'unknown'} role="group" aria-label={`Grind question: ${q.raw}`}>
+              {#if q.kind === 'fuzzy'}
+                <p><strong>“{q.raw}”</strong> looks like <strong>{q.suggestion}</strong>, but this format hasn't seen that spelling.</p>
+              {:else}
+                <p>The product matches once <strong>“{q.raw}”</strong> is taken off{q.source === 'column' ? ' the grind column' : ' the name'}. Is it a grind?</p>
+              {/if}
+              <p class="grind-lines">{q.names.slice(0,3).join(' · ')}{q.names.length > 3 ? ` and ${q.names.length - 3} more` : ''}</p>
+              <div class="grind-buttons">
+                {#if q.kind === 'fuzzy' && q.suggestion}
+                  <button type="button" disabled={!!answeringGrind || loading} onclick={()=>answerGrind(q,{grind:q.suggestion!})}>Yes, {q.suggestion}</button>
+                {:else}
+                  <button type="button" disabled={!!answeringGrind || loading} onclick={()=>answerGrind(q,{grind:grindNameFrom(q.raw)})}>Yes, new grind “{grindNameFrom(q.raw)}”</button>
+                {/if}
+                <select aria-label={`Another grind for ${q.raw}`} disabled={!!answeringGrind || loading}
+                  onchange={(e)=>{ const v=(e.currentTarget as HTMLSelectElement).value; if (v) answerGrind(q,{grind:v}); }}>
+                  <option value="">{q.kind === 'fuzzy' ? 'Pick another grind…' : 'Same as…'}</option>
+                  {#each formatGrinds.filter(g=>g!==q.suggestion) as g}<option value={g}>{g}</option>{/each}
+                </select>
+                {#if q.kind === 'fuzzy'}
+                  <button type="button" class="secondary" disabled={!!answeringGrind || loading} onclick={()=>answerGrind(q,{grind:grindNameFrom(q.raw)})}>New grind</button>
+                {/if}
+                <button type="button" class="secondary" disabled={!!answeringGrind || loading} onclick={()=>answerGrind(q,{notGrind:true})}>Not a grind</button>
+              </div>
+            </div>
+          {/each}
+          {#if grindError}<p class="error" role="alert">{grindError}</p>{/if}
+        </section>
+      {/if}
+
       <div class="preview-table">
         <table>
           <thead>
@@ -891,13 +952,14 @@
               <th>CSV Product Name</th>
               <th>Qty</th>
               <th>Matched Product</th>
+              {#if showGrind}<th>Grind</th>{/if}
               <th>Status</th>
             </tr>
           </thead>
           <tbody>
             {#each preview as match}
               <tr class={match.confidence}>
-                <td>{match.productName}</td>
+                <td>{match.sourceName ?? match.productName}{#if match.sourceName && match.sourceName !== match.productName}<span class="grind-src">matched as {match.productName}</span>{/if}</td>
                 <td>{match.quantity}</td>
                 <td>
                   {#if match.matchedProduct}
@@ -906,6 +968,13 @@
                     <em>No match found</em>
                   {/if}
                 </td>
+                {#if showGrind}
+                  <td class="grind-cell">
+                    <span class="grind-chip" class:ground={!!match.grind} class:pending={!!match.grindQuestion}>{match.grind ?? WHOLE_BEAN}{match.grindQuestion ? '?' : ''}</span>
+                    <span class="grind-src">{match.grindSource ? `from ${match.grindSource}` : 'no grind word'}</span>
+                    {#if match.grindConflict}<span class="grind-conflict">Name says {match.grindConflict.name}, column says {match.grindConflict.column}. Using the column.</span>{/if}
+                  </td>
+                {/if}
                 <td>
                   {#if match.confidence === 'exact'}
                     <span class="badge success">Matched</span>
@@ -928,7 +997,8 @@
           </p>
         {/if}
 
-        <button type="button" onclick={handleConfirm} disabled={loading || stats.matched === 0 || bundleErrors.length > 0}>
+        {#if grindQuestions.length}<p class="warning-text">Answer the grind question{grindQuestions.length === 1 ? '' : 's'} above to import.</p>{/if}
+        <button type="button" onclick={handleConfirm} disabled={loading || stats.matched === 0 || bundleErrors.length > 0 || grindQuestions.length > 0}>
           Import {stats.matched} Order{stats.matched !== 1 ? 's' : ''}
         </button>
         <button type="button" onclick={() => preview = null} disabled={loading}>
@@ -940,6 +1010,22 @@
 </div>
 
 <style>
+  .grind-questions { margin:0 0 16px; }
+  .grind-questions-head { font-size:12px; color:var(--text-muted); margin:0 0 8px; }
+  .grind-questions-head strong { color:var(--text); margin-right:6px; }
+  .grind-ask { border-left:3px solid var(--warning, #8A5A00); background:var(--bg-raised); padding:10px 12px; margin-bottom:8px; font-size:13px; }
+  .grind-ask.unknown { border-left-color:var(--accent); }
+  .grind-ask p { margin:0 0 6px; }
+  .grind-lines { font-size:11px; color:var(--text-muted); overflow-wrap:anywhere; }
+  .grind-buttons { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+  .grind-buttons button, .grind-buttons select { font:inherit; font-size:12px; padding:5px 10px; }
+  .grind-buttons select { background:var(--bg); color:var(--text); border:1px solid var(--border); }
+  .grind-buttons .secondary { background:transparent; color:var(--text); border:1px solid var(--border); }
+  .grind-chip { display:inline-block; padding:1px 7px; border:1px solid var(--border); font-size:12px; white-space:nowrap; }
+  .grind-chip.ground { font-weight:700; }
+  .grind-chip.pending { border-style:dashed; }
+  .grind-src { display:block; font-size:11px; color:var(--text-muted); }
+  .grind-conflict { display:block; font-size:11px; color:var(--danger); }
   .bundle-options { margin:16px 0; padding:12px; border:1px solid var(--border); font-size:12px; line-height:1.5; }
   .bundle-options label {display:block;margin-bottom:6px;font-weight:600;}
   .bundle-options select {width:100%;padding:8px;background:var(--bg);color:var(--text);border:1px solid var(--border);font:inherit;}

@@ -3,6 +3,7 @@
   import { parseWithConfigDetails } from '$lib/csv/formats/generic';
   import { parseNameRulesText } from '$lib/csv/formats/name-rules';
   import { parseCsv } from '$lib/csv/formats/types';
+  import { STARTER_GRINDS, WHOLE_BEAN, detectGrind, normalizeGrind, validateGrindConfig, type GrindConfig } from '$lib/csv/grind';
 
   let {
     editing,
@@ -35,6 +36,31 @@
     try { return { values: parseNameRulesText(rulesText), error: '' }; }
     catch (err) { return { values: [], error: err instanceof Error ? err.message : 'Invalid rule' }; }
   });
+
+  // Grind detection. Off until switched on; switching on starts from common grind words.
+  const editingGrind = editing?.config.grind;
+  let grindOn = $state(!!editingGrind);
+  let grindFromName = $state(editingGrind?.fromName ?? true);
+  let grindColumn = $state(editingGrind?.column ?? '');
+  let grindWords = $state<Record<string,string[]>>(JSON.parse(JSON.stringify(editingGrind?.words ?? STARTER_GRINDS)));
+  let notGrinds = $state<string[]>([...(editingGrind?.notGrinds ?? [])]);
+  let newGrindName = $state('');
+  let newSpelling = $state<Record<string,string>>({});
+  const grindConfig = $derived<GrindConfig | undefined>(grindOn
+    ? validateGrindConfig({ fromName: grindFromName, column: grindColumn || null, words: grindWords, notGrinds })
+    : undefined);
+  function addGrind() {
+    const name = newGrindName.trim();
+    if (!name || Object.keys(grindWords).some(k=>normalizeGrind(k)===normalizeGrind(name))) { newGrindName=''; return; }
+    grindWords = { ...grindWords, [name]: [normalizeGrind(name)] }; newGrindName = '';
+  }
+  function addSpelling(grind:string) {
+    const n = normalizeGrind(newSpelling[grind] ?? '');
+    if (n) grindWords = Object.fromEntries(Object.entries(grindWords).map(([g,sp])=>[g, g===grind ? [...sp.filter(x=>x!==n), n] : sp.filter(x=>x!==n)]));
+    newSpelling = { ...newSpelling, [grind]: '' };
+  }
+  const removeSpelling = (grind:string, sp:string) => grindWords = { ...grindWords, [grind]: grindWords[grind].filter(x=>x!==sp) };
+  function removeGrind(grind:string) { const { [grind]: _gone, ...rest } = grindWords; grindWords = rest; }
 
   let sampleCsv = $state('');
   let sampleFilename = $state('');
@@ -73,7 +99,8 @@
         productNameColumn: productNameSpec,
         quantityColumn,
         aggregate,
-        nameCleanupRules: rules.values
+        nameCleanupRules: rules.values,
+        grind: grindConfig
       });
     } catch (err) {
       return { error: err instanceof Error ? err.message : 'Parse error' };
@@ -153,7 +180,8 @@
         productNameColumn: productNameSpec,
         quantityColumn,
         aggregate,
-        nameCleanupRules: rules.values
+        nameCleanupRules: rules.values,
+        ...(grindConfig ? { grind: grindConfig } : {})
       },
       active: editing?.active ?? true
     };
@@ -329,6 +357,50 @@
         {#if rules.error}<p class="preview-error" role="alert">{rules.error}</p>{/if}
       </div>
 
+      <fieldset class="grind-settings">
+        <legend>Grind</legend>
+        <label class="grind-toggle"><input type="checkbox" bind:checked={grindOn} /> Detect ground bags</label>
+        <p class="rules-help">A ground bag counts toward the same product as its whole bean bag. The pick list gives each grind its own line. A line with no grind word counts as Whole Bean.</p>
+        {#if grindOn}
+          <label class="grind-toggle"><input type="checkbox" bind:checked={grindFromName} /> Look in the product name</label>
+          <label for="fmt-grind-col">Grind or variant column (optional)</label>
+          {#if parsed && parsed.headers.length}
+            <select id="fmt-grind-col" bind:value={grindColumn}>
+              <option value="">None</option>
+              {#each parsed.headers as h}<option value={h}>{h}</option>{/each}
+            </select>
+          {:else}
+            <input id="fmt-grind-col" type="text" bind:value={grindColumn} placeholder="e.g. lineitem variant" />
+          {/if}
+          <p class="rules-help">If the name and the column disagree, the column wins and the import preview flags the line.</p>
+
+          <div class="grind-words" role="table" aria-label="Grind words">
+            {#each Object.entries(grindWords) as [grind, spellings] (grind)}
+              <div class="grind-word-row" role="row">
+                <strong role="rowheader">{grind}</strong>
+                <div role="cell">
+                  {#each spellings as sp}<span class="spelling">{sp}<button type="button" aria-label={`Remove ${sp} from ${grind}`} onclick={()=>removeSpelling(grind,sp)}>×</button></span>{/each}
+                  <input type="text" class="spelling-input" aria-label={`Add a spelling for ${grind}`} placeholder="add spelling"
+                    bind:value={newSpelling[grind]} onkeydown={(e)=>{ if (e.key==='Enter') { e.preventDefault(); addSpelling(grind); } }} onblur={()=>addSpelling(grind)} />
+                  {#if grind !== WHOLE_BEAN}<button type="button" class="link-button" onclick={()=>removeGrind(grind)}>Remove grind</button>{/if}
+                </div>
+              </div>
+            {/each}
+          </div>
+          <div class="grind-add">
+            <input type="text" aria-label="New grind name" placeholder="New grind, e.g. Turkish" bind:value={newGrindName}
+              onkeydown={(e)=>{ if (e.key==='Enter') { e.preventDefault(); addGrind(); } }} />
+            <button type="button" onclick={addGrind}>Add grind</button>
+          </div>
+          {#if notGrinds.length}
+            <p class="rules-help">Not grinds:
+              {#each notGrinds as w}<span class="spelling">{w}<button type="button" aria-label={`Ask about ${w} again`} onclick={()=>notGrinds=notGrinds.filter(x=>x!==w)}>×</button></span>{/each}
+            </p>
+          {/if}
+          <p class="rules-help">The import preview adds spellings here when you answer a grind question.</p>
+        {/if}
+      </fieldset>
+
       {#if preview}
         <div class="preview-section">
           <div class="preview-label">Preview</div>
@@ -351,8 +423,9 @@
             <p class="rules-help">Import output (first 10). Identical cleaned names combine only when aggregation is enabled.</p>
             <div class="preview-list">
               {#each preview.rows.slice(0, 10) as row}
+                {@const found = grindConfig ? detectGrind(grindConfig, row.productName, row.grindText ?? '', () => false) : null}
                 <div class="preview-row">
-                  <span class="preview-name">{row.productName}</span>
+                  <span class="preview-name">{found ? found.productName : row.productName}{#if found}<span class="preview-grind">{found.question ? `${found.question.raw}? (asked on import)` : found.grind ?? WHOLE_BEAN}</span>{/if}</span>
                   <span class="preview-qty">× {row.quantity}</span>
                 </div>
               {/each}
@@ -380,6 +453,17 @@
 </div>
 
 <style>
+  .grind-settings { border:1px solid var(--border); padding:10px 12px; margin:0 0 16px; }
+  .grind-settings legend { font-weight:600; padding:0 4px; }
+  .grind-toggle { display:flex; gap:8px; align-items:center; margin:4px 0; }
+  .grind-words { margin-top:10px; border-top:1px solid var(--border); }
+  .grind-word-row { display:grid; grid-template-columns:minmax(90px,140px) 1fr; gap:8px; padding:6px 0; border-bottom:1px solid var(--border); font-size:12px; }
+  .spelling { display:inline-flex; align-items:center; gap:4px; border:1px solid var(--border); padding:0 6px; margin:2px 4px 2px 0; }
+  .spelling button { background:none; border:0; color:var(--text-muted); cursor:pointer; padding:0; font:inherit; }
+  .spelling-input { width:110px; padding:2px 6px; font:inherit; font-size:12px; }
+  .link-button { background:none; border:0; color:var(--text-muted); text-decoration:underline; cursor:pointer; font:inherit; font-size:12px; }
+  .grind-add { display:flex; gap:8px; margin-top:8px; } .grind-add input { flex:1; }
+  .preview-grind { display:block; font-size:11px; color:var(--text-muted); }
   .rules-help { font-size: 12px; line-height: 1.6; color: var(--text-muted); }
   .cleanup-preview { overflow-x: auto; }
   .cleanup-preview table { width: 100%; border-collapse: collapse; font-size: 12px; }

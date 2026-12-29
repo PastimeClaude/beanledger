@@ -31,6 +31,8 @@
   const totalRoasts = $derived(batches.reduce((n,g)=>n+g.calc.batchesUp,0));
   const totalGreen = $derived(batches.reduce((n,g)=>n+g.calc.greenRoasted,0));
   const categories = [{type:'blend',label:'Blends'},{type:'single_origin',label:'Single origins'}] as const;
+  /** Whole Bean first, then ground bags by name. */
+  const grindOrder = (a:string|null,b:string|null) => a===b ? 0 : a===null ? -1 : b===null ? 1 : a.localeCompare(b);
   function handleBackdropClick(e:MouseEvent) {if(e.target === e.currentTarget) onClose();}
   function componentNote(c:ComponentCalc, groupLoss:number) {
     const parts=[c.fromLeftover>0 ? `${formatWeight(c.share,units,1)} share − ${formatWeight(c.fromLeftover,units,1)} leftover` : `${formatWeight(c.share,units,1)} share`];
@@ -114,8 +116,8 @@
             {#each categoryGroups as group}
               <div class="group-section" data-group={group.label}>
                 <h5 class="group-heading"><span>{group.label}</span><span>{formatWeight(group.totalLbs,units)}</span></h5>
-                {#each [...group.items].sort((a,b)=>pickSort==='size' ? b.lbs-a.lbs || a.name.localeCompare(b.name) : a.name.localeCompare(b.name)) as item}
-                  <div class="pick-item"><span class="checkbox" aria-hidden="true"></span><span class="item-name">{item.name}</span><strong class="item-qty">×{item.qty}</strong><span class="item-weight">{formatWeight(item.totalLbs,units)}</span></div>
+                {#each [...group.items].sort((a,b)=>(pickSort==='size' ? b.lbs-a.lbs || a.name.localeCompare(b.name) : a.name.localeCompare(b.name)) || grindOrder(a.grind,b.grind)) as item}
+                  <div class="pick-item"><span class="checkbox" aria-hidden="true"></span><span class="item-name">{item.name}<span class="item-grind" class:ground={!!item.grind}>{item.grind ?? 'Whole Bean'}</span></span><strong class="item-qty">×{item.qty}</strong><span class="item-weight">{formatWeight(item.totalLbs,units)}</span></div>
                 {/each}
               </div>
             {/each}
@@ -180,6 +182,9 @@
   .size-label {font-size:11px;text-transform:uppercase;color:var(--text-muted);} .size-card strong {font-size:23px;}
   .group-section,.bundle-pack {margin:16px 0 22px;break-inside:avoid;}
   .group-heading {font-size:12px;text-transform:uppercase;letter-spacing:.08em;border-bottom:2px solid var(--text);padding-bottom:6px;margin:0;}
+  .group-section > .group-heading {font-size:13px;font-weight:800;border-top:2px solid var(--text);border-bottom:1px solid var(--border);padding:8px 0 6px;}
+  .group-section > .pick-item {padding-left:10px;border-left:1px solid var(--border);margin-left:2px;}
+  .item-grind {display:block;font-size:11px;color:var(--text-muted);} .item-grind.ground {color:var(--text);font-weight:700;}
   .pick-item,.bundle-item {display:flex;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid var(--border);font-size:12px;break-inside:avoid;}
   .item-name {flex:1;min-width:0;overflow-wrap:anywhere;} .item-qty {min-width:30px;text-align:right;white-space:nowrap;} .item-weight {min-width:75px;text-align:right;color:var(--text-muted);white-space:nowrap;}
   .footer-summary {display:flex;align-items:center;justify-content:space-between;gap:15px;border:2px solid var(--text);border-radius:0;padding:15px;margin-top:24px;font-size:12px;text-transform:uppercase;break-inside:avoid;}
