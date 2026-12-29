@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { blockedReason, deleteImpact } from '$lib/server/catalog-delete';
+import { blockedReason, deleteImpact, lockForDelete, STALE_DELETE } from '$lib/server/catalog-delete';
 import type { RequestHandler } from './$types';
 import { query, withTransaction } from '$lib/db';
 import { newId, today } from '$lib/server/ids';
@@ -123,17 +123,22 @@ export const DELETE: RequestHandler = async ({ url, locals }) => {
     // ?permanent=true deletes it for good, with its orders, for something made
     // by accident. It's refused while a bundle lineup still uses it.
     if (url.searchParams.get('permanent') === 'true') {
+      // The fingerprint from the dialog's impact check. Under the lock it must
+      // still match, so nothing that arrived after the dialog opened is
+      // deleted unseen.
+      const expected = url.searchParams.get('expect');
+      if (!expected) return json({ error: 'Check what this deletes first.' }, { status: 400 });
       const outcome = await withTransaction(async (client) => {
-        const exists = await client.query('SELECT 1 FROM roast_groups WHERE id = $1 AND tenant_id = $2 FOR UPDATE', [id, tenantId]);
-        if (!exists.rows.length) return { status: 404, error: 'Group not found' };
-        const impact = await deleteImpact(client, tenantId, { group: id });
+        const target = { group: id };
+        if (!(await lockForDelete(client, tenantId, target))) return { status: 404, body: { error: 'Group not found' } };
+        const impact = await deleteImpact(client, tenantId, target);
         const blocked = blockedReason(impact);
-        if (blocked) return { status: 409, error: blocked };
+        if (blocked) return { status: 409, body: { error: blocked, code: 'blocked', impact: { ...impact, blocked } } };
+        if (impact.fingerprint !== expected) return { status: 409, body: { error: STALE_DELETE, code: 'stale', impact: { ...impact, blocked: null } } };
         await client.query('DELETE FROM roast_groups WHERE id = $1 AND tenant_id = $2', [id, tenantId]);
-        return { status: 200, impact };
+        return { status: 200, body: { success: true, deleted: impact } };
       });
-      if (outcome.status !== 200) return json({ error: outcome.error }, { status: outcome.status });
-      return json({ success: true, deleted: outcome.impact });
+      return json(outcome.body, { status: outcome.status });
     }
     const outcome = await withTransaction(async (client) => {
       const exists = await client.query(

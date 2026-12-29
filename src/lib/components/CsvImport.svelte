@@ -39,7 +39,7 @@
   let products = $state<Product[]>([]);
   let batchTypes = $state<BatchOverride[]>([]);
   let ignoredSkus = $state<string[]>([]);
-  let addingSkus = $state<Record<string, {
+  type AddSkuForm = {
     mode: 'create' | 'map';
     cleanName: string;
     lbs: number;
@@ -52,7 +52,8 @@
     newGroupRoastLoss: number;
     newGroupType: 'blend' | 'single_origin';
     mapToProductId: string;
-  }>>({});
+  };
+  let addingSkus = $state<Record<string, AddSkuForm>>({});
   let manualMatches = $state<Record<string, string>>({});
   let isDragging = $state(false);
   let csvFormats = $state<CsvFormat[]>([]);
@@ -123,59 +124,61 @@
     };
   }
 
-  /** Lines whose add is saving. A second click waits instead of creating a duplicate. */
+  /** Lines whose add is saving. Their form is closed while they save. */
   let savingSkus = $state<Set<string>>(new Set());
+  /** Why the last add for a line failed, shown on that line. */
+  let skuErrors = $state<Record<string, string>>({});
+
+  /** Checks a form before anything is saved. Returns the problem, if any. */
+  function addProblem(formData: AddSkuForm): string | null {
+    if (formData.mode === 'map') return formData.mapToProductId ? null : 'Please select a product to map to';
+    if (!formData.packaging) return 'Choose packaging or Untracked / bulk';
+    if (formData.creatingNewGroup) {
+      if (!formData.newGroupLabel.trim()) return 'Group label is required';
+      if (!formData.newGroupBatchType) return 'Batch type is required. Please create batch types in Settings first.';
+    } else if (!formData.groupId) return 'Please select or create a group';
+    if (!formData.cleanName.trim()) return 'Product name is required';
+    return null;
+  }
+
+  async function postJson(url: string, body: unknown): Promise<Response> {
+    return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  }
+
+  /** The product with this name, after a create whose answer was lost or refused as a duplicate. */
+  async function findCreatedProduct(name: string, groupId: string): Promise<string | null> {
+    await loadProducts();
+    const key = name.trim().toLowerCase();
+    return products.find((p) => p.group_id === groupId && p.name.trim().toLowerCase() === key)?.id ?? null;
+  }
 
   async function confirmAddSku(productName: string) {
     if (savingSkus.has(productName)) return;
     const formData = addingSkus[productName];
-    if (formData?.mode === 'create' && !formData.packaging) { error = 'Choose packaging or Untracked / bulk'; return; }
-    if (!formData) {
-      console.error('No form data for product:', productName);
-      return;
-    }
+    if (!formData) return;
+    const problem = addProblem(formData);
+    if (problem) { skuErrors = { ...skuErrors, [productName]: problem }; return; }
 
+    // Collapse the form right away so the click is plainly taken and can't be
+    // repeated. The line shows "Adding…" until the preview refreshes.
     error = '';
+    const { [productName]: _err, ...otherErrors } = skuErrors;
+    skuErrors = otherErrors;
     savingSkus = new Set(savingSkus).add(productName);
+    const { [productName]: _form, ...otherForms } = addingSkus;
+    addingSkus = otherForms;
+
+    const fail = (message: string) => {
+      // Reopen the form as it now stands: a group or product already made is
+      // kept, so a retry never makes a second one.
+      addingSkus = { ...addingSkus, [productName]: formData };
+      skuErrors = { ...skuErrors, [productName]: message };
+    };
 
     try {
-      if (formData.mode === 'map') {
-        // Map to existing product — just create an alias
-        if (!formData.mapToProductId) {
-          error = 'Please select a product to map to';
-          return;
-        }
-
-        const aliasRes = await fetch('/api/aliases', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            alias_name: productName,
-            product_id: formData.mapToProductId,
-            active: true
-          })
-        });
-
-        if (!aliasRes.ok) {
-          error = `Failed to create alias: ${await aliasRes.text()}`;
-          return;
-        }
-      } else {
-        // Create mode — create product (with clean name) and alias if name differs
-        let groupId = formData.groupId;
-
+      if (formData.mode === 'create') {
         if (formData.creatingNewGroup) {
-          if (!formData.newGroupLabel.trim()) {
-            error = 'Group label is required';
-            return;
-          }
-
-          if (!formData.newGroupBatchType) {
-            error = 'Batch type is required. Please create batch types in Settings first.';
-            return;
-          }
-
-          const newGroup = {
+          const groupRes = await postJson('/api/groups', {
             label: formData.newGroupLabel,
             batch_type: formData.newGroupBatchType,
             roast_loss_pct: formData.newGroupRoastLoss,
@@ -183,90 +186,55 @@
             components: [],
             active: true,
             created_at: new Date().toISOString().slice(0, 10)
-          };
-
-          const groupRes = await fetch('/api/groups', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(newGroup)
           });
-
-          if (!groupRes.ok) {
-            error = `Failed to create group: ${await groupRes.text()}`;
-            return;
-          }
-
-          groupId = (await groupRes.json()).id;
-          // If a later step fails, a retry uses this group instead of making another.
+          if (!groupRes.ok) return fail(`Failed to create group: ${(await groupRes.json().catch(() => ({}))).error || groupRes.statusText}`);
+          formData.groupId = (await groupRes.json()).id;
           formData.creatingNewGroup = false;
-          formData.groupId = groupId;
           await loadGroups();
         }
-
-        if (!groupId) {
-          error = 'Please select or create a group';
-          return;
-        }
-
+        const groupId = formData.groupId;
         const cleanName = formData.cleanName.trim();
-        if (!cleanName) {
-          error = 'Product name is required';
-          return;
-        }
 
-        const newProduct = {
-          name: cleanName,
-          include_in_pick_list: !formData.excludeFromPickList,
-          lbs: formData.lbs,
-          ...packagingFields(formData.packaging),
-          group_id: groupId,
-          active: true,
-          created_at: new Date().toISOString().slice(0, 10)
-        };
-
-        const productRes = await fetch('/api/products', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(newProduct)
-        });
-
-        if (!productRes.ok) {
-          const failure = await productRes.json();
-          error = failure.error || 'Could not create product. Please try again.';
-          return;
-        }
-        const productId: string = (await productRes.json()).id;
-
-        // If the clean name differs from the CSV name, create an alias
-        if (cleanName.toLowerCase() !== productName.toLowerCase()) {
-          const aliasOut = await fetch('/api/aliases', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              alias_name: productName,
-              product_id: productId,
-              active: true
-            })
+        let productId: string | null = null;
+        try {
+          const productRes = await postJson('/api/products', {
+            name: cleanName,
+            include_in_pick_list: !formData.excludeFromPickList,
+            lbs: formData.lbs,
+            ...packagingFields(formData.packaging),
+            group_id: groupId,
+            active: true,
+            created_at: new Date().toISOString().slice(0, 10)
           });
-          if (!aliasOut.ok) {
-            // The product exists now, so switch the form to mapping onto it.
-            formData.mode = 'map';
-            formData.mapToProductId = productId;
-            await loadProducts();
-            error = `Created "${cleanName}" but couldn't link "${productName}" to it. Try Create Alias again.`;
-            return;
-          }
+          if (productRes.ok) productId = (await productRes.json()).id;
+          else if (productRes.status === 409) productId = await findCreatedProduct(cleanName, groupId);
+          else return fail((await productRes.json().catch(() => ({}))).error || 'Could not create product. Please try again.');
+        } catch {
+          // The answer was lost. The product may exist anyway.
+          productId = await findCreatedProduct(cleanName, groupId);
+          if (!productId) return fail('The connection dropped before the product saved. Try again.');
+        }
+        if (!productId) return fail(`A product named "${cleanName}" already exists. Map to it instead.`);
+
+        // From here on the product exists: any retry links to it.
+        formData.mode = 'map';
+        formData.mapToProductId = productId;
+        await loadProducts();
+        if (cleanName.toLowerCase() === productName.toLowerCase()) {
+          await handlePreview();
+          return;
         }
       }
 
-      // Close the form as soon as it's saved, then re-run the preview to
-      // pick up the new product or alias.
-      const { [productName]: _, ...rest } = addingSkus;
-      addingSkus = rest;
+      try {
+        const aliasRes = await postJson('/api/aliases', { alias_name: productName, product_id: formData.mapToProductId, active: true });
+        if (!aliasRes.ok) return fail(`Couldn't link "${productName}" to the product: ${(await aliasRes.json().catch(() => ({}))).error || aliasRes.statusText}. Try Create Alias again.`);
+      } catch {
+        return fail(`The connection dropped while linking "${productName}". Try Create Alias again.`);
+      }
       await handlePreview();
     } catch (err) {
-      error = `Failed: ${err instanceof Error ? err.message : String(err)}`;
-      console.error('Error:', err);
+      fail(`Failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       const next = new Set(savingSkus);
       next.delete(productName);
@@ -571,7 +539,10 @@
                 <span class="qty-badge">Qty: {match.quantity}</span>
               </div>
 
-              {#if addingSkus[match.productName]}
+              {#if skuErrors[match.productName]}<p class="sku-error" role="alert">{skuErrors[match.productName]}</p>{/if}
+              {#if savingSkus.has(match.productName)}
+                <p class="sku-saving" role="status">Adding “{match.productName}”…</p>
+              {:else if addingSkus[match.productName]}
                 {@const formData = addingSkus[match.productName]}
                 <div class="add-form">
                   <div class="mode-tabs">
@@ -698,10 +669,8 @@
                   {/if}
 
                   <div class="form-actions">
-                    <button type="button" class="btn-confirm" disabled={savingSkus.has(match.productName) || (formData.mode === 'create' && !formData.packaging)} aria-busy={savingSkus.has(match.productName)} onclick={() => confirmAddSku(match.productName)}>
-                      {#if savingSkus.has(match.productName)}
-                        Saving…
-                      {:else if formData.mode === 'map'}
+                    <button type="button" class="btn-confirm" disabled={formData.mode === 'create' && !formData.packaging} onclick={() => confirmAddSku(match.productName)}>
+                      {#if formData.mode === 'map'}
                         Create Alias
                       {:else if formData.creatingNewGroup}
                         Create Group, Product & Alias
@@ -711,7 +680,7 @@
                         Create Product
                       {/if}
                     </button>
-                    <button type="button" class="btn-cancel" disabled={savingSkus.has(match.productName)} onclick={() => cancelAddSku(match.productName)}>
+                    <button type="button" class="btn-cancel" onclick={() => cancelAddSku(match.productName)}>
                       Cancel
                     </button>
                   </div>
@@ -1081,6 +1050,8 @@
     color: var(--text-muted);
   }
 
+  .sku-saving { margin: 8px 0 0; color: var(--text-muted); }
+  .sku-error { margin: 8px 0 0; color: var(--danger); }
   .unmatched-product {
     background: var(--bg);
     border: 1px solid var(--border);

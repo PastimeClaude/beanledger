@@ -22,22 +22,33 @@
     onCancel: () => void;
   } = $props();
 
-  type Impact = { orders: number; roast_days: number; products: number; bundles: string[]; blocked: string | null };
+  type Impact = { orders: number; roast_days: number; products: number; bundles: string[]; blocked: string | null; fingerprint: string };
   let impact = $state<Impact | null>(null);
   let loadError = $state('');
   let accident = $state(false);
   let busy = $state(false);
   let error = $state('');
+  /** Shown when the numbers changed after the dialog opened. */
+  let changed = $state('');
   const noun = $derived(kind === 'product' ? 'product' : 'roast group');
   let cancelButton = $state<HTMLButtonElement>();
   $effect(() => { cancelButton?.focus(); });
 
+  const impactUrl = () => `/api/catalog/delete-impact?${kind === 'product' ? 'product' : 'group'}=${encodeURIComponent(id)}`;
+
+  /** Reads what a delete would remove. Answers 'gone' when it no longer exists. */
+  async function readImpact(): Promise<Impact | 'gone'> {
+    const res = await fetch(impactUrl());
+    if (res.status === 404) return 'gone';
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Could not check what this affects.');
+    return res.json();
+  }
+
   $effect(() => {
-    const param = kind === 'product' ? 'product' : 'group';
-    fetch(`/api/catalog/delete-impact?${param}=${encodeURIComponent(id)}`)
-      .then(async (res) => {
-        if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Could not check what this affects.');
-        impact = await res.json();
+    readImpact()
+      .then((found) => {
+        if (found === 'gone') loadError = `This ${noun} is already gone.`;
+        else impact = found;
       })
       .catch((err) => (loadError = err instanceof Error ? err.message : String(err)));
   });
@@ -45,17 +56,41 @@
   const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
   async function remove() {
-    if (!accident || busy) return;
+    if (!accident || busy || !impact) return;
     busy = true;
     error = '';
+    changed = '';
     const path = kind === 'product' ? 'products' : 'groups';
-    const res = await fetch(`/api/${path}?id=${encodeURIComponent(id)}&permanent=true`, { method: 'DELETE' });
-    busy = false;
-    if (!res.ok) {
-      error = (await res.json().catch(() => ({}))).error || `Could not delete this ${noun}.`;
-      return;
+    try {
+      const res = await fetch(`/api/${path}?id=${encodeURIComponent(id)}&permanent=true&expect=${encodeURIComponent(impact.fingerprint)}`, { method: 'DELETE' });
+      const body = await res.json().catch(() => ({}));
+      if (res.ok) { onDeleted(); return; }
+      if (res.status === 409 && body.impact) {
+        // Something changed or now blocks it: show the new numbers and ask
+        // for a fresh confirmation.
+        impact = body.impact;
+        accident = false;
+        if (body.code === 'stale') changed = body.error;
+        else error = body.error;
+        return;
+      }
+      if (res.status === 404) { onDeleted(); return; }
+      error = body.error || `Could not delete this ${noun}.`;
+    } catch {
+      // No answer came back, but the delete may still have gone through.
+      // Check before offering to try again.
+      try {
+        const found = await readImpact();
+        if (found === 'gone') { onDeleted(); return; }
+        impact = found;
+        accident = false;
+        error = `The connection dropped. The ${noun} is still here, so nothing was deleted. Check the box again to retry.`;
+      } catch {
+        error = `The connection dropped and Bean Ledger couldn't check whether the ${noun} was deleted. Close this and look at the catalog before trying again.`;
+      }
+    } finally {
+      busy = false;
     }
-    onDeleted();
   }
 
   function onKeydown(e: KeyboardEvent) {
@@ -91,6 +126,7 @@
       {#if impact && !impact.blocked}
         <label class="accident"><input type="checkbox" bind:checked={accident} disabled={busy} /> Delete, this was created by accident</label>
       {/if}
+      {#if changed}<p role="alert" class="changed">{changed}</p>{/if}
       {#if error}<p role="alert" class="error">{error}</p>{/if}
 
       <div class="dialog-foot">
@@ -116,6 +152,7 @@
   .accident { display: flex; gap: 10px; align-items: center; font-weight: 700; min-height: 44px; cursor: pointer; }
   .accident input { width: 18px; height: 18px; }
   .error { color: var(--danger); }
+  .changed { color: var(--flag); font-weight: 700; }
   .dialog-foot { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid var(--border); }
   button.danger-fill { border-color: var(--danger); background: var(--danger); color: var(--text-inverse); font-weight: 700; }
   button.danger-fill:disabled { opacity: .45; }
