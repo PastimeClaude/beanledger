@@ -445,6 +445,7 @@ test('the saved-versus-now comparison names the packaging and the roast group wh
   await api.post('/api/groups', { data: { label: 'Kenya Peaberry', batch_type: 'standard', type: 'single_origin', roast_loss_pct: 15 } });
   await api.post('/api/packaging', { data: { label: 'Kraft 12oz', size_value: 12, size_unit: 'oz', on_hand_count: 50 } });
   await api.post('/api/packaging', { data: { label: 'White 12oz', size_value: 12, size_unit: 'oz', on_hand_count: 50 } });
+  const otherKenya = await (await api.post('/api/groups', { data: { label: 'Kenya Kahawa Tamu', batch_type: 'standard', type: 'single_origin', roast_loss_pct: 18 } })).json();
   let productPosts = 0;
   await page.route(/\/api\/products$/, async (route) => {
     if (route.request().method() === 'POST' && productPosts++ === 0) { await route.fetch(); return route.abort('connectionreset'); }
@@ -456,6 +457,14 @@ test('the saved-versus-now comparison names the packaging and the roast group wh
   await row.getByRole('combobox', { name: 'Packaging' }).selectOption({ label: 'Kraft 12oz' });
   await row.getByRole('button', { name: /Create Product/ }).click();
   await expect(row.getByRole('alert')).toContainText('saving the product');
+  // A different group with the same label must still show up as a change.
+  await row.locator('select.group-select').selectOption(otherKenya.id);
+  await row.getByRole('button', { name: /Create Product/ }).click();
+  const groupRow = row.getByRole('row', { name: /^Roast group/ });
+  await expect(groupRow.getByRole('cell')).toHaveText([
+    `Kenya Kahawa Tamu (${kenya.id})`, `Kenya Kahawa Tamu (${otherKenya.id})`
+  ]);
+
   // Same name and weight: only the bag and the group differ.
   await row.getByRole('combobox', { name: 'Packaging' }).selectOption({ label: 'White 12oz' });
   await row.locator('select.group-select').selectOption({ label: 'Kenya Peaberry' });
