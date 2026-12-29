@@ -66,7 +66,9 @@ test('archived bundles move to their own folder and the delete popup explains it
   for (let i = 0; i < 3; i++) await pickProduct(page, `Slot ${i + 1}`, p[i]);
   await page.getByRole('button', { name: 'Save contents', exact: true }).click();
   await expect(page.getByRole('status')).toContainText('Contents saved');
-  await importBundle(page.request, 'Origin sub', calendar.current, format.id);
+  // The lineup above is for the cycle that contains today, which on a two-week
+  // schedule can start after calendar.current, so import for today.
+  await importBundle(page.request, 'Origin sub', calendar.today, format.id);
   await page.getByRole('button', { name: 'Delete bundle', exact: true }).click();
   const blocked = page.getByRole('alertdialog', { name: "Can't delete this bundle" });
   await expect(blocked).toContainText('1 imported order line');
@@ -82,9 +84,9 @@ test('archived bundles move to their own folder and the delete popup explains it
   await page.screenshot({ path: info.outputPath('bundle-archived-folder.png') });
 
   // Its order lines are flagged on the roast day.
-  const orders = await (await page.request.get(`/api/orders?date=${calendar.current}`)).json();
+  const orders = await (await page.request.get(`/api/orders?date=${calendar.today}`)).json();
   expect(orders.every((o: { bundle_archived: boolean }) => o.bundle_archived === true)).toBe(true);
-  await page.goto(`/planner?date=${calendar.current}`);
+  await page.goto(`/planner?date=${calendar.today}`);
   await page.waitForLoadState('networkidle');
   await expect(page.locator('.archived-flag')).toContainText('came from Origin sub, which is archived');
   await expect(page.locator('.flag-tag.outline').first()).toBeVisible();
@@ -98,6 +100,6 @@ test('archived bundles move to their own folder and the delete popup explains it
   await page.getByRole('button', { name: 'Archived (1)', exact: true }).click();
   await page.getByRole('button', { name: 'Restore bundle', exact: true }).click();
   await expect(page.getByRole('status')).toContainText('restored to Active');
-  const after = await (await page.request.get(`/api/orders?date=${calendar.current}`)).json();
+  const after = await (await page.request.get(`/api/orders?date=${calendar.today}`)).json();
   expect(after.every((o: { bundle_archived: boolean }) => o.bundle_archived === false)).toBe(true);
 });
