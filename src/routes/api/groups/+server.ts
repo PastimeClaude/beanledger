@@ -1,4 +1,5 @@
 import { json } from '@sveltejs/kit';
+import { blockedReason, deleteImpact, lockForDelete, STALE_DELETE } from '$lib/server/catalog-delete';
 import type { RequestHandler } from './$types';
 import { query, withTransaction } from '$lib/db';
 import { newId, today } from '$lib/server/ids';
@@ -40,7 +41,24 @@ export const POST: RequestHandler = async ({ request, locals }) => {
   if (!locals.tenant) return json({ error: 'Unauthorized' }, { status: 401 });
   return handle('Create group', async () => {
     const body = await readBody(request);
-    const id = optionalId(body) ?? newId('group');
+    // A client-chosen id makes a retry safe: labels aren't unique, so without
+    // it a retry after a lost answer would make a second group.
+    // It only counts as the same save when the settings match: a retry with
+    // edits must not quietly carry on with the first version.
+    const clientId = optionalId(body);
+    if (clientId) {
+      const saved = await query<RoastGroup>('SELECT * FROM roast_groups WHERE id = $1 AND tenant_id = $2', [clientId, locals.tenant!.id]);
+      if (saved.rows[0]) {
+        const row = saved.rows[0];
+        const same = row.label === requireString(body, 'label')
+          && row.batch_type === requireString(body, 'batch_type', 64)
+          && Math.abs(Number(row.roast_loss_pct) - requireNumber(body, 'roast_loss_pct', { min: 0, max: 50 })) < 1e-9
+          && row.type === requireEnum(body, 'type', GROUP_TYPES);
+        if (!same) return json({ error: 'This group was already saved with different settings.', code: 'saved_differs', saved: row }, { status: 409 });
+        return json({ ...row, already_created: true }, { status: 200 });
+      }
+    }
+    const id = clientId ?? newId('group');
     const type = requireEnum(body, 'type', GROUP_TYPES);
     const [method, components] = blendFields(body, type);
     const result = await query(
@@ -119,6 +137,26 @@ export const DELETE: RequestHandler = async ({ url, locals }) => {
   const tenantId = locals.tenant.id;
   return handle('Archive group', async () => {
     const id = paramId(url.searchParams.get('id'), 'id');
+    // ?permanent=true deletes it for good, with its orders, for something made
+    // by accident. It's refused while a bundle lineup still uses it.
+    if (url.searchParams.get('permanent') === 'true') {
+      // The fingerprint from the dialog's impact check. Under the lock it must
+      // still match, so nothing that arrived after the dialog opened is
+      // deleted unseen.
+      const expected = url.searchParams.get('expect');
+      if (!expected) return json({ error: 'Check what this deletes first.' }, { status: 400 });
+      const outcome = await withTransaction(async (client) => {
+        const target = { group: id };
+        if (!(await lockForDelete(client, tenantId, target))) return { status: 404, body: { error: 'Group not found' } };
+        const impact = await deleteImpact(client, tenantId, target);
+        const blocked = blockedReason(impact);
+        if (blocked) return { status: 409, body: { error: blocked, code: 'blocked', impact: { ...impact, blocked } } };
+        if (impact.fingerprint !== expected) return { status: 409, body: { error: STALE_DELETE, code: 'stale', impact: { ...impact, blocked: null } } };
+        await client.query('DELETE FROM roast_groups WHERE id = $1 AND tenant_id = $2', [id, tenantId]);
+        return { status: 200, body: { success: true, deleted: impact } };
+      });
+      return json(outcome.body, { status: outcome.status });
+    }
     const outcome = await withTransaction(async (client) => {
       const exists = await client.query(
         'SELECT 1 FROM roast_groups WHERE id = $1 AND tenant_id = $2 FOR UPDATE',

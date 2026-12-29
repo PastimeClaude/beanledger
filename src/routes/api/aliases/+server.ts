@@ -28,6 +28,10 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     if (!(await productExists(productId, tenantId))) {
       return json({ error: 'product_id does not name one of your products' }, { status: 400 });
     }
+    // Imports only match active products in active groups, so an alias to an
+    // archived one would leave the line unmatched.
+    const usable = await query('SELECT 1 FROM products p JOIN roast_groups g ON g.id = p.group_id AND g.tenant_id = p.tenant_id WHERE p.id = $1 AND p.tenant_id = $2 AND p.active AND g.active', [productId, tenantId]);
+    if (!usable.rows.length) return json({ error: 'That product is archived. Restore it in Catalog before linking order lines to it.' }, { status: 409 });
     const result = await query(
       `INSERT INTO import_aliases (id, alias_name, product_id, active, tenant_id)
        VALUES ($1, $2, $3, $4, $5)

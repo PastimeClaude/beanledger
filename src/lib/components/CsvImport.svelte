@@ -39,7 +39,7 @@
   let products = $state<Product[]>([]);
   let batchTypes = $state<BatchOverride[]>([]);
   let ignoredSkus = $state<string[]>([]);
-  let addingSkus = $state<Record<string, {
+  type AddSkuForm = {
     mode: 'create' | 'map';
     cleanName: string;
     lbs: number;
@@ -52,7 +52,12 @@
     newGroupRoastLoss: number;
     newGroupType: 'blend' | 'single_origin';
     mapToProductId: string;
-  }>>({});
+    /** Ids chosen when the form opens, so a retry after a lost answer gets
+     *  the same group and product back instead of making new ones. */
+    newGroupId: string;
+    newProductId: string;
+  };
+  let addingSkus = $state<Record<string, AddSkuForm>>({});
   let manualMatches = $state<Record<string, string>>({});
   let isDragging = $state(false);
   let csvFormats = $state<CsvFormat[]>([]);
@@ -63,6 +68,7 @@
     await loadProducts();
     await loadBatchTypes();
     await loadCsvFormats();
+    await loadPackagingNames();
     const bundleResponse = await fetch('/api/bundles');
     if (bundleResponse.ok) hasBundles = (await bundleResponse.json()).bundles.length > 0;
 
@@ -118,59 +124,179 @@
         newGroupBatchType: batchTypes[0]?.batch_type || '',
         newGroupRoastLoss: 15,
         newGroupType: 'single_origin',
-        mapToProductId: ''
+        mapToProductId: '',
+        newGroupId: `group_${crypto.randomUUID()}`,
+        newProductId: `prod_${crypto.randomUUID()}`
       }
     };
   }
 
-  async function confirmAddSku(productName: string) {
-    const formData = addingSkus[productName];
-    if (formData?.mode === 'create' && !formData.packaging) { error = 'Choose packaging or Untracked / bulk'; return; }
-    if (!formData) {
-      console.error('No form data for product:', productName);
-      return;
-    }
+  /** Lines whose add is saving. Their form is closed while they save. */
+  let savingSkus = $state<Set<string>>(new Set());
+  /** Why the last add for a line failed, shown on that line. */
+  let skuErrors = $state<Record<string, string>>({});
+  /** An existing product with the name the form tried to create. The line
+   *  shows it and waits for the roaster to choose it. */
+  let skuConflicts = $state<Record<string, Product>>({});
+  /** A group or product saved by an earlier try (its answer was lost) whose
+   *  details differ from the form now. The roaster picks which to keep. */
+  let skuSavedDiffers = $state<Record<string, { kind: 'group'; saved: RoastGroup } | { kind: 'product'; saved: Product }>>({});
 
+  /** Products a CSV line can link to: imports only match active products in active groups. */
+  const usableProduct = (p: Product | undefined) => !!p && p.active && !!groups.find((g) => g.id === p.group_id)?.active;
+
+  /** Packaging types by id, for naming a tracked product's bag. */
+  let packagingNames = $state<Record<string, string>>({});
+  async function loadPackagingNames() {
+    try {
+      const res = await fetch('/api/packaging');
+      if (!res.ok) return;
+      const list: { id: string; label: string }[] = (await res.json()).packaging ?? [];
+      packagingNames = Object.fromEntries(list.map((p) => [p.id, p.label]));
+    } catch { /* names fall back to "Tracked packaging" */ }
+  }
+
+  const packagingLabel = (p: { packaging_mode?: string | null; packaging_type_id?: string | null }) =>
+    p.packaging_mode === 'untracked' ? 'Untracked / bulk'
+      : p.packaging_mode === 'tracked' ? (p.packaging_type_id && packagingNames[p.packaging_type_id]) || 'Tracked packaging'
+      : 'Packaging not set';
+
+  /** The product fields that differ between what was saved and the form now. */
+  function productDiffs(saved: Product, form: AddSkuForm): { field: string; saved: string; now: string }[] {
+    const pack = packagingFields(form.packaging);
+    const groupName = (id: string) => groups.find((g) => g.id === id)?.label ?? 'Unknown group';
+    const rows = [
+      { field: 'Name', saved: saved.name, now: form.cleanName.trim() },
+      { field: 'Weight', saved: formatWeight(Number(saved.lbs), $units), now: formatWeight(form.lbs, $units) },
+      { field: 'Roast group', saved: groupName(saved.group_id), now: groupName(form.groupId) },
+      { field: 'Packaging', saved: packagingLabel(saved), now: packagingLabel(pack) },
+      { field: 'Pick list', saved: saved.include_in_pick_list === false ? 'Left off' : 'Included', now: form.excludeFromPickList ? 'Left off' : 'Included' }
+    ];
+    return rows.filter((r) => r.saved !== r.now);
+  }
+
+  /** The group settings that differ between what was saved and the form now. */
+  function groupDiffs(saved: RoastGroup, form: AddSkuForm): { field: string; saved: string; now: string }[] {
+    const rows = [
+      { field: 'Label', saved: saved.label, now: form.newGroupLabel },
+      { field: 'Batch size', saved: saved.batch_type, now: form.newGroupBatchType },
+      { field: 'Roast loss', saved: `${Number(saved.roast_loss_pct)}%`, now: `${form.newGroupRoastLoss}%` },
+      { field: 'Type', saved: groupTypeLabel(saved.type), now: groupTypeLabel(form.newGroupType) }
+    ];
+    return rows.filter((r) => r.saved !== r.now);
+  }
+
+  const groupTypeLabel = (t: string) => (t === 'blend' ? 'Blend' : 'Single origin');
+
+  /** Settle a saved-differs choice, then carry on with the add. */
+  async function resolveSaved(productName: string, keep: 'saved' | 'mine') {
+    const diff = skuSavedDiffers[productName];
+    const formData = addingSkus[productName];
+    if (!diff || !formData) return;
+    const { [productName]: _d, ...restDiffs } = skuSavedDiffers;
+    if (keep === 'mine') {
+      // One guard for both saves: a dropped connection on either one leaves
+      // the choice on the line with a retry message.
+      let res: Response;
+      try {
+        res = diff.kind === 'group'
+          ? await fetch('/api/groups', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+              ...diff.saved, label: formData.newGroupLabel, batch_type: formData.newGroupBatchType,
+              roast_loss_pct: formData.newGroupRoastLoss, type: formData.newGroupType }) })
+          : await fetch('/api/products', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+              ...diff.saved, name: formData.cleanName.trim(), lbs: formData.lbs, group_id: formData.groupId,
+              include_in_pick_list: !formData.excludeFromPickList, ...packagingFields(formData.packaging) }) });
+      } catch {
+        skuErrors = { ...skuErrors, [productName]: `The connection dropped while saving your changes to the ${diff.kind}. Try Save my changes again.` };
+        return;
+      }
+      if (!res.ok) {
+        const msg = (await res.json().catch(() => ({}))).error;
+        skuErrors = { ...skuErrors, [productName]: msg || 'Could not save your changes. Try again.' };
+        return;
+      }
+    } else if (diff.kind === 'group') {
+      formData.newGroupLabel = diff.saved.label;
+      formData.newGroupBatchType = diff.saved.batch_type;
+      formData.newGroupRoastLoss = Number(diff.saved.roast_loss_pct);
+      formData.newGroupType = diff.saved.type as typeof formData.newGroupType;
+    }
+    skuSavedDiffers = restDiffs;
+    if (diff.kind === 'group') {
+      formData.creatingNewGroup = false;
+      formData.groupId = diff.saved.id;
+      await loadGroups();
+    } else {
+      formData.mode = 'map';
+      formData.mapToProductId = diff.saved.id;
+      await loadProducts();
+    }
+    await confirmAddSku(productName);
+  }
+
+  /** Checks a form before anything is saved. Returns the problem, if any. */
+  function addProblem(formData: AddSkuForm): string | null {
+    if (formData.mode === 'map') {
+      if (!formData.mapToProductId) return 'Please select a product to map to';
+      if (!usableProduct(products.find((p) => p.id === formData.mapToProductId))) return 'That product is archived. Restore it in Catalog before linking this line to it.';
+      return null;
+    }
+    if (!formData.packaging) return 'Choose packaging or Untracked / bulk';
+    if (formData.creatingNewGroup) {
+      if (!formData.newGroupLabel.trim()) return 'Group label is required';
+      if (!formData.newGroupBatchType) return 'Batch type is required. Please create batch types in Settings first.';
+    } else if (!formData.groupId) return 'Please select or create a group';
+    if (!formData.cleanName.trim()) return 'Product name is required';
+    return null;
+  }
+
+  async function postJson(url: string, body: unknown): Promise<Response> {
+    return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  }
+
+  /** The roaster chose to link the line to the existing product shown. */
+  function useExistingProduct(productName: string) {
+    const existing = skuConflicts[productName];
+    const formData = addingSkus[productName];
+    if (!existing || !formData) return;
+    formData.mode = 'map';
+    formData.mapToProductId = existing.id;
+    const { [productName]: _c, ...rest } = skuConflicts;
+    skuConflicts = rest;
+    const { [productName]: _e, ...errs } = skuErrors;
+    skuErrors = errs;
+  }
+
+  async function confirmAddSku(productName: string) {
+    if (savingSkus.has(productName)) return;
+    const formData = addingSkus[productName];
+    if (!formData) return;
+    const problem = addProblem(formData);
+    if (problem) { skuErrors = { ...skuErrors, [productName]: problem }; return; }
+
+    // Collapse the form right away so the click is plainly taken and can't be
+    // repeated. The line shows "Adding…" until the preview refreshes.
     error = '';
+    const { [productName]: _err, ...otherErrors } = skuErrors;
+    skuErrors = otherErrors;
+    savingSkus = new Set(savingSkus).add(productName);
+    const { [productName]: _form, ...otherForms } = addingSkus;
+    addingSkus = otherForms;
+
+    const fail = (message: string) => {
+      // Reopen the form as it now stands: a group or product already made is
+      // kept, so a retry never makes a second one.
+      addingSkus = { ...addingSkus, [productName]: formData };
+      skuErrors = { ...skuErrors, [productName]: message };
+    };
 
     try {
-      if (formData.mode === 'map') {
-        // Map to existing product — just create an alias
-        if (!formData.mapToProductId) {
-          error = 'Please select a product to map to';
-          return;
-        }
-
-        const aliasRes = await fetch('/api/aliases', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            alias_name: productName,
-            product_id: formData.mapToProductId,
-            active: true
-          })
-        });
-
-        if (!aliasRes.ok) {
-          error = `Failed to create alias: ${await aliasRes.text()}`;
-          return;
-        }
-      } else {
-        // Create mode — create product (with clean name) and alias if name differs
-        let groupId = formData.groupId;
-
+      if (formData.mode === 'create') {
         if (formData.creatingNewGroup) {
-          if (!formData.newGroupLabel.trim()) {
-            error = 'Group label is required';
-            return;
-          }
-
-          if (!formData.newGroupBatchType) {
-            error = 'Batch type is required. Please create batch types in Settings first.';
-            return;
-          }
-
-          const newGroup = {
+          let groupRes: Response;
+          try {
+            groupRes = await postJson('/api/groups', {
+            id: formData.newGroupId,
             label: formData.newGroupLabel,
             batch_type: formData.newGroupBatchType,
             roast_loss_pct: formData.newGroupRoastLoss,
@@ -178,80 +304,84 @@
             components: [],
             active: true,
             created_at: new Date().toISOString().slice(0, 10)
-          };
-
-          const groupRes = await fetch('/api/groups', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(newGroup)
           });
-
-          if (!groupRes.ok) {
-            error = `Failed to create group: ${await groupRes.text()}`;
-            return;
+          } catch {
+            // The group may have saved. The retry sends the same id, so it
+            // gets that group back rather than a second one.
+            return fail('The connection dropped while saving the group. Try again.');
           }
-
-          groupId = (await groupRes.json()).id;
+          if (groupRes.status === 409) {
+            const body = await groupRes.clone().json().catch(() => ({}));
+            if (body.code === 'saved_differs') {
+              skuSavedDiffers = { ...skuSavedDiffers, [productName]: { kind: 'group', saved: body.saved } };
+              return fail('Your first try already saved this group, with different settings. Pick which to keep below.');
+            }
+          }
+          if (!groupRes.ok) return fail(`Failed to create group: ${(await groupRes.json().catch(() => ({}))).error || groupRes.statusText}`);
+          formData.groupId = (await groupRes.json()).id;
+          formData.creatingNewGroup = false;
           await loadGroups();
         }
-
-        if (!groupId) {
-          error = 'Please select or create a group';
-          return;
-        }
-
+        const groupId = formData.groupId;
         const cleanName = formData.cleanName.trim();
-        if (!cleanName) {
-          error = 'Product name is required';
-          return;
-        }
 
-        const newProduct = {
-          name: cleanName,
-          include_in_pick_list: !formData.excludeFromPickList,
-          lbs: formData.lbs,
-          ...packagingFields(formData.packaging),
-          group_id: groupId,
-          active: true,
-          created_at: new Date().toISOString().slice(0, 10)
-        };
-
-        const productRes = await fetch('/api/products', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(newProduct)
-        });
-
-        if (!productRes.ok) {
-          const failure = await productRes.json();
-          error = failure.error || 'Could not create product. Please try again.';
-          return;
-        }
-        const productId: string = (await productRes.json()).id;
-
-        // If the clean name differs from the CSV name, create an alias
-        if (cleanName.toLowerCase() !== productName.toLowerCase()) {
-          await fetch('/api/aliases', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              alias_name: productName,
-              product_id: productId,
-              active: true
-            })
+        let productId: string | null = null;
+        try {
+          const productRes = await postJson('/api/products', {
+            id: formData.newProductId,
+            name: cleanName,
+            include_in_pick_list: !formData.excludeFromPickList,
+            lbs: formData.lbs,
+            ...packagingFields(formData.packaging),
+            group_id: groupId,
+            active: true,
+            created_at: new Date().toISOString().slice(0, 10)
           });
+          if (productRes.ok) productId = (await productRes.json()).id;
+          else if (productRes.status === 409) {
+            const body = await productRes.json().catch(() => ({}));
+            if (body.code === 'saved_differs') {
+              skuSavedDiffers = { ...skuSavedDiffers, [productName]: { kind: 'product', saved: body.saved } };
+              return fail('Your first try already saved this product, with different details. Pick which to keep below.');
+            }
+            // A different product already has this name. Show it and let the
+            // roaster decide: its weight or packaging may not match.
+            await loadProducts();
+            const existing = products.find((p) => p.id === body.matches?.[0]?.id);
+            if (existing) skuConflicts = { ...skuConflicts, [productName]: existing };
+            return fail(`A product named "${existing?.name ?? cleanName}" already exists. Check it below before using it, or change the name.`);
+          } else return fail((await productRes.json().catch(() => ({}))).error || 'Could not create product. Please try again.');
+        } catch {
+          // The product may have saved. The retry sends the same id, so it
+          // gets that product back instead of being refused as a duplicate.
+          return fail('The connection dropped while saving the product. Try again.');
+        }
+
+        if (!productId) return fail('Could not create product. Please try again.');
+
+        // From here on the product exists: any retry links to it.
+        formData.mode = 'map';
+        formData.mapToProductId = productId;
+        await loadProducts();
+        if (cleanName.toLowerCase() === productName.toLowerCase()) {
+          await handlePreview();
+          return;
         }
       }
 
-      // Remove from adding state
-      const { [productName]: _, ...rest } = addingSkus;
-      addingSkus = rest;
-
-      // Re-run preview to pick up the new product/alias
+      try {
+        const aliasRes = await postJson('/api/aliases', { alias_name: productName, product_id: formData.mapToProductId, active: true });
+        if (!aliasRes.ok) return fail(`Couldn't link "${productName}" to the product: ${(await aliasRes.json().catch(() => ({}))).error || aliasRes.statusText}. Try Create Alias again.`);
+      } catch {
+        return fail(`The connection dropped while linking "${productName}". Try Create Alias again.`);
+      }
       await handlePreview();
     } catch (err) {
-      error = `Failed: ${err instanceof Error ? err.message : String(err)}`;
-      console.error('Error:', err);
+      fail(`Failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      const next = new Set(savingSkus);
+      next.delete(productName);
+      savingSkus = next;
     }
   }
 
@@ -262,6 +392,10 @@
   }
 
   function cancelAddSku(productName: string) {
+    const { [productName]: _conflict, ...otherConflicts } = skuConflicts;
+    skuConflicts = otherConflicts;
+    const { [productName]: _saved, ...otherSaved } = skuSavedDiffers;
+    skuSavedDiffers = otherSaved;
     const { [productName]: _, ...rest } = addingSkus;
     addingSkus = rest;
   }
@@ -552,7 +686,44 @@
                 <span class="qty-badge">Qty: {match.quantity}</span>
               </div>
 
-              {#if addingSkus[match.productName]}
+              {#if skuErrors[match.productName]}<p class="sku-error" role="alert">{skuErrors[match.productName]}</p>{/if}
+              {#if skuConflicts[match.productName] && addingSkus[match.productName]}
+                {@const existing = skuConflicts[match.productName]}
+                <div class="sku-conflict" role="group" aria-label="Existing product {existing.name}">
+                  <b>{existing.name}</b>
+                  <span>{groups.find((g) => g.id === existing.group_id)?.label ?? 'Unknown group'} · {formatWeight(existing.lbs, $units)} · {existing.packaging_mode === 'untracked' ? 'Untracked / bulk' : existing.packaging_mode === 'tracked' ? 'Tracked packaging' : 'Packaging not set'}{existing.active ? '' : ' · Archived'}</span>
+                  {#if usableProduct(existing)}
+                    <button type="button" class="btn-confirm" onclick={() => useExistingProduct(match.productName)}>Use {existing.name} for “{match.productName}”</button>
+                  {:else}
+                    <p class="sku-note">It's archived{existing.active ? ' (its roast group is)' : ''}, so imports can't match it. Restore it in Catalog under Archived, then preview again, or give this product a different name.</p>
+                    <button type="button" class="btn-confirm" disabled>Use {existing.name} for “{match.productName}”</button>
+                  {/if}
+                </div>
+              {/if}
+              {#if skuSavedDiffers[match.productName] && addingSkus[match.productName]}
+                {@const diff = skuSavedDiffers[match.productName]}
+                {@const form = addingSkus[match.productName]}
+                {@const changes = diff.kind === 'group' ? groupDiffs(diff.saved, form) : productDiffs(diff.saved, form)}
+                <div class="sku-conflict" role="group" aria-label="Already saved {diff.kind}">
+                  <table class="sku-diff">
+                    <thead><tr><th scope="col">Changed</th><th scope="col">Saved</th><th scope="col">Now</th></tr></thead>
+                    <tbody>
+                      {#each changes as c (c.field)}
+                        <tr><th scope="row">{c.field}</th><td>{c.saved}</td><td>{c.now}</td></tr>
+                      {:else}
+                        <tr><td colspan="3">No differences now. Either choice keeps the same {diff.kind}.</td></tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                  <div class="sku-choice">
+                    <button type="button" class="btn-cancel" onclick={() => resolveSaved(match.productName, 'saved')}>Keep what was saved</button>
+                    <button type="button" class="btn-confirm" onclick={() => resolveSaved(match.productName, 'mine')}>Save my changes</button>
+                  </div>
+                </div>
+              {/if}
+              {#if savingSkus.has(match.productName)}
+                <p class="sku-saving" role="status">Adding “{match.productName}”…</p>
+              {:else if addingSkus[match.productName]}
                 {@const formData = addingSkus[match.productName]}
                 <div class="add-form">
                   <div class="mode-tabs">
@@ -1060,6 +1231,16 @@
     color: var(--text-muted);
   }
 
+  .sku-saving { margin: 8px 0 0; color: var(--text-muted); }
+  .sku-error { margin: 8px 0 0; color: var(--danger); }
+  .sku-conflict { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; padding: 10px; border: 1px solid var(--warn-border); }
+  .sku-conflict span { color: var(--text-muted); font-size: 12px; }
+  .sku-conflict button { align-self: flex-start; }
+  .sku-choice { display: flex; gap: 8px; flex-wrap: wrap; }
+  .sku-diff { border-collapse: collapse; font-size: 12px; }
+  .sku-diff th, .sku-diff td { text-align: left; padding: 4px 12px 4px 0; border-bottom: 1px solid var(--border); }
+  .sku-diff thead th { color: var(--text-muted); font-weight: 400; }
+  .sku-note { margin: 0; font-size: 12px; }
   .unmatched-product {
     background: var(--bg);
     border: 1px solid var(--border);
