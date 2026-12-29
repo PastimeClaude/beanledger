@@ -116,8 +116,10 @@ test('roaster configures current and next lineups and previews bundles through t
   expect(box!.x+box!.width).toBeLessThanOrEqual(390);
   await page.screenshot({path:testInfo.outputPath('bundle-lineup-mobile.png'),fullPage:true});
   await page.setViewportSize({width:1280,height:900});
-  await page.request.post('/api/production-days',{data:{production_date:calendar.current,status:'active'}});
-  await page.goto(`/planner?date=${calendar.current}`);
+  // The lineups above were set for the cycles that contain today, which on a
+  // two-week schedule can start after calendar.current, so import for today.
+  await page.request.post('/api/production-days',{data:{production_date:calendar.today,status:'active'}});
+  await page.goto(`/planner?date=${calendar.today}`);
   await page.waitForLoadState('networkidle');
   await page.getByLabel('Format:',{exact:true}).selectOption({label:'Bundles CSV'});
   await page.locator('textarea').fill('Name,Qty\nSubscription UI,3');
