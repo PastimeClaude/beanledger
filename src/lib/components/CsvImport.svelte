@@ -165,10 +165,18 @@
   function productDiffs(saved: Product, form: AddSkuForm): { field: string; saved: string; now: string }[] {
     const pack = packagingFields(form.packaging);
     const groupName = (id: string) => groups.find((g) => g.id === id)?.label ?? 'Unknown group';
+    const savedGroup = groupName(saved.group_id);
+    const currentGroup = groupName(form.groupId);
+    // Group labels are not unique. Disambiguate only when the names collide.
+    const sameLabel = savedGroup === currentGroup && saved.group_id !== form.groupId;
     const rows = [
       { field: 'Name', saved: saved.name, now: form.cleanName.trim() },
       { field: 'Weight', saved: formatWeight(Number(saved.lbs), $units), now: formatWeight(form.lbs, $units) },
-      { field: 'Roast group', saved: groupName(saved.group_id), now: groupName(form.groupId) },
+      {
+        field: 'Roast group',
+        saved: sameLabel ? `${savedGroup} (${saved.group_id})` : savedGroup,
+        now: sameLabel ? `${currentGroup} (${form.groupId})` : currentGroup
+      },
       { field: 'Packaging', saved: packagingLabel(saved), now: packagingLabel(pack) },
       { field: 'Pick list', saved: saved.include_in_pick_list === false ? 'Left off' : 'Included', now: form.excludeFromPickList ? 'Left off' : 'Included' }
     ];
