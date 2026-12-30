@@ -162,6 +162,79 @@ test('review cases: an uncertain name word and labelled grinds stay open until a
   expect(await (await api.get(`/api/orders?date=${DAY}`)).json()).toEqual([]);
 });
 
+async function frenchPressPreview(page: import('@playwright/test').Page) {
+  const api = page.request;
+  expect((await api.post('/api/auth/login', { data: TEST_USER })).ok()).toBe(true);
+  await api.post('/api/batch-overrides', { data: { batch_type: 'standard', weight_lbs: 20 } });
+  const house = await (await api.post('/api/groups', { data: { label: 'House', batch_type: 'standard', type: 'blend', roast_loss_pct: 15 } })).json();
+  await api.post('/api/products', { data: { name: 'House', group_id: house.id, lbs: 0.75, packaging_mode: 'untracked' } });
+  await api.post('/api/csv-formats', { data: { name: 'Shop', config: {
+    productNameColumn: 'Lineitem name', quantityColumn: 'Qty',
+    grind: { fromName: true, column: 'Variant', words: STARTER_GRINDS, notGrinds: [] }
+  } } });
+  await page.goto(`/planner?date=${DAY}`);
+  await page.waitForLoadState('networkidle');
+  await page.getByLabel('Format:', { exact: true }).selectOption({ label: 'Shop' });
+  await page.locator('input[type=file]').first().setInputFiles({ name: 'shop.csv', mimeType: 'text/csv',
+    buffer: Buffer.from('Lineitem name,Qty,Variant\nHouse - Frnch Press,2,\nHouse - Frnch Press,1,Gift / Grind: Turkish') });
+  await page.getByRole('button', { name: 'Preview Import', exact: true }).click();
+  // Both lines, the one with only a name question and the one with a column question too.
+  const rows = page.locator('.unmatched-product').filter({ hasText: 'House - Frnch Press' });
+  await expect(rows).toHaveCount(2);
+  // While the name question is open the rows can't be mapped, so no alias can hide the question.
+  for (const i of [0, 1]) await expect(rows.nth(i)).toContainText('Answer the grind question above first');
+  await expect(rows.getByRole('button', { name: 'Map to Existing' })).toHaveCount(0);
+  await expect(rows.getByRole('button', { name: 'Add Product' })).toHaveCount(0);
+  await expect(rows.getByRole('button', { name: 'Ignore' })).toHaveCount(0);
+  return rows.first();
+}
+
+test('a pending name question holds back mapping, and accepting it matches the product with that grind', async ({ page }) => {
+  const unmapped = await frenchPressPreview(page);
+  await page.getByRole('group', { name: 'Grind question: Turkish' }).getByRole('button', { name: 'Yes, new grind “Turkish”' }).click();
+  // The column question is answered, the name question is still open.
+  await expect(unmapped).toContainText('Answer the grind question above first');
+  await page.getByRole('group', { name: 'Grind question: Frnch Press' }).getByRole('button', { name: 'Yes, French Press' }).click();
+  await expect(page.getByRole('region', { name: 'Grind questions' })).toHaveCount(0);
+  await expect(page.locator('.unmatched-product')).toHaveCount(0);
+  await page.getByRole('button', { name: /^Import \d+ Order/ }).click();
+  await expect(page.getByRole('button', { name: /Pick List/ })).toBeVisible();
+  const orders: { qty: number; grind: string | null }[] = await (await page.request.get(`/api/orders?date=${DAY}`)).json();
+  expect(orders.map(o => `${o.grind}|${o.qty}`).sort()).toEqual(['French Press|2', 'Turkish|1']);
+  expect(await (await page.request.get('/api/aliases')).json()).toEqual([]);
+});
+
+test('"Not a grind" on a name question makes the full name available for mapping', async ({ page }) => {
+  const unmapped = await frenchPressPreview(page);
+  await page.getByRole('group', { name: 'Grind question: Turkish' }).getByRole('button', { name: 'Yes, new grind “Turkish”' }).click();
+  await page.getByRole('group', { name: 'Grind question: Frnch Press' }).getByRole('button', { name: 'Not a grind' }).click();
+  await expect(page.getByRole('region', { name: 'Grind questions' })).toHaveCount(0);
+  await expect(unmapped).not.toContainText('Answer the grind question above first');
+  await expect(unmapped.getByRole('button', { name: 'Map to Existing' })).toBeVisible();
+});
+
+test('the format editor preview keeps grinds apart when rows are combined', async ({ page }) => {
+  const api = page.request;
+  expect((await api.post('/api/auth/login', { data: TEST_USER })).ok()).toBe(true);
+  await api.post('/api/csv-formats', { data: { name: 'Shop', config: {
+    productNameColumn: 'name', quantityColumn: 'qty', aggregate: true,
+    grind: { fromName: false, column: 'variant', words: STARTER_GRINDS, notGrinds: [] }
+  } } });
+  await page.goto('/');
+  await page.waitForLoadState('networkidle');
+  await page.getByRole('button', { name: /Catalog/ }).click();
+  await page.getByRole('button', { name: /^CSV Formats/ }).click();
+  await page.getByRole('row', { name: /^Shop / }).getByRole('button', { name: 'Edit' }).click();
+  await page.locator('.modal input[type=file], input[type=file]').last().setInputFiles({ name: 's.csv', mimeType: 'text/csv',
+    buffer: Buffer.from('name,qty,variant\nHouse,1,Espresso\nHouse,2,Drip\nHouse,4,Espresso') });
+  const rows = page.locator('.preview-row');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText('Espresso');
+  await expect(rows.nth(0)).toContainText('× 5');
+  await expect(rows.nth(1)).toContainText('Drip');
+  await expect(rows.nth(1)).toContainText('× 2');
+});
+
 test('grind settings are edited on the CSV format', async ({ page }) => {
   const api = page.request;
   const format = await setup(api);

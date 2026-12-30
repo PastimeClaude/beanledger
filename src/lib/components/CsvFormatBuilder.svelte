@@ -95,13 +95,26 @@
     if (!sampleCsv.trim() || !productNameSpec || !quantityColumn) return null;
     if (rules.error) return { error: rules.error };
     try {
-      return parseWithConfigDetails(sampleCsv, {
+      // With grinds on, rows are read one by one so each keeps its grind,
+      // then combined by product and grind, the way the importer does it.
+      const parsed = parseWithConfigDetails(sampleCsv, {
         productNameColumn: productNameSpec,
         quantityColumn,
-        aggregate,
+        aggregate: grindConfig ? false : aggregate,
         nameCleanupRules: rules.values,
         grind: grindConfig
       });
+      if (!grindConfig) return { ...parsed, rows: parsed.rows.map(r => ({ ...r, grindLabel: null as string | null })) };
+      const tally = new Map<string, { productName: string; quantity: number; grindLabel: string | null }>();
+      parsed.rows.forEach((row, i) => {
+        const found = detectGrind(grindConfig, row.productName, row.grindText ?? '', () => false);
+        const grindLabel = found.questions.length ? `${found.questions.map(q => q.raw).join(', ')}? (asked on import)` : found.grind ?? WHOLE_BEAN;
+        const key = aggregate ? `${found.productName}\u0000${grindLabel}` : String(i);
+        const seen = tally.get(key);
+        if (seen) seen.quantity += row.quantity;
+        else tally.set(key, { productName: found.productName, quantity: row.quantity, grindLabel });
+      });
+      return { ...parsed, rows: [...tally.values()] };
     } catch (err) {
       return { error: err instanceof Error ? err.message : 'Parse error' };
     }
@@ -166,7 +179,7 @@
     }
 
     if (rules.error || (preview && 'error' in preview)) {
-      error = rules.error || (preview && 'error' in preview ? preview.error : '');
+      error = rules.error || (preview && 'error' in preview ? (preview.error ?? '') : '');
       return;
     }
     saving = true;
@@ -423,9 +436,8 @@
             <p class="rules-help">Import output (first 10). Identical cleaned names combine only when aggregation is enabled.</p>
             <div class="preview-list">
               {#each preview.rows.slice(0, 10) as row}
-                {@const found = grindConfig ? detectGrind(grindConfig, row.productName, row.grindText ?? '', () => false) : null}
                 <div class="preview-row">
-                  <span class="preview-name">{found ? found.productName : row.productName}{#if found}<span class="preview-grind">{found.questions.length ? `${found.questions.map(q=>q.raw).join(', ')}? (asked on import)` : found.grind ?? WHOLE_BEAN}</span>{/if}</span>
+                  <span class="preview-name">{row.productName}{#if row.grindLabel}<span class="preview-grind">{row.grindLabel}</span>{/if}</span>
                   <span class="preview-qty">× {row.quantity}</span>
                 </div>
               {/each}

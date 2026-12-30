@@ -83,10 +83,10 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       const lower = (n:string) => n.toLowerCase();
       const knownName = (n:string) => typeof manualMatches[n] === 'string'
         || products.some(p=>lower(p.name)===lower(n)) || aliases.some(a=>lower(a.alias_name)===lower(n));
-      type GrindRow = CsvRow & { grind:string|null; grindSource:'name'|'column'|null; grindConflict:{name:string;column:string}|null; grindQuestion:string|null; sourceName:string };
+      type GrindRow = CsvRow & { grind:string|null; grindSource:'name'|'column'|null; grindConflict:{name:string;column:string}|null; grindQuestion:string|null; grindNamePending:boolean; sourceName:string };
       const grindQuestions = new Map<string, GrindQuestion & { key:string; records:number[]; names:string[] }>();
       let plainRows: GrindRow[] = csvRows.filter(r=>!bundleNames.has(bundleNameKey(r.productName))).map(row => {
-        const plain = { ...row, grind:null, grindSource:null, grindConflict:null, grindQuestion:null, sourceName:row.productName };
+        const plain = { ...row, grind:null, grindSource:null, grindConflict:null, grindQuestion:null, grindNamePending:false, sourceName:row.productName };
         if (!grindConfig) return plain;
         const found = detectGrind(grindConfig, row.productName, row.grindText ?? '', knownName);
         let key: string | null = null;
@@ -98,7 +98,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
           if (!q.names.includes(row.productName)) q.names.push(row.productName);
           grindQuestions.set(k, q);
         }
-        return { ...plain, productName:found.productName, grind:found.grind, grindSource:found.source, grindConflict:found.conflict, grindQuestion:key };
+        return { ...plain, productName:found.productName, grind:found.grind, grindSource:found.source, grindConflict:found.conflict, grindQuestion:key,
+          grindNamePending:found.questions.some(q=>q.source==='name') };
       });
       if (aggregate) {
         // Same product and same grind combine. Different grinds stay apart for the pick list.
@@ -110,12 +111,13 @@ export const POST: RequestHandler = async ({ request, locals }) => {
           seen.quantity += row.quantity;
           seen.grindConflict ??= row.grindConflict;
           seen.grindQuestion ??= row.grindQuestion;
+          seen.grindNamePending ||= row.grindNamePending;
         }
         plainRows = [...tally.values()];
       }
       const plainMatches = matchProducts(plainRows,products,aliases).map((match,i)=>{
-        const { grind, grindSource, grindConflict, grindQuestion, sourceName } = plainRows[i];
-        const withGrind = { ...match, grind, grindSource, grindConflict, grindQuestion, sourceName };
+        const { grind, grindSource, grindConflict, grindQuestion, grindNamePending, sourceName } = plainRows[i];
+        const withGrind = { ...match, grind, grindSource, grindConflict, grindQuestion, grindNamePending, sourceName };
         const id = manualMatches[match.productName];
         const product = typeof id === 'string' ? products.find(p=>p.id===id) : undefined;
         return product ? {...withGrind,matchedProduct:product,confidence:'exact' as const} : withGrind;

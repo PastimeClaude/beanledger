@@ -143,7 +143,9 @@ export function nameCandidates(name: string): Candidate[] {
     const seg = segs[s].trim();
     const kv = seg.match(/^([^:]+):\s*(.+)$/);
     if (kv) {
-      if (/grind/i.test(kv[1])) out.push({ raw: kv[2], rest: join(s), labelled: true });
+      // "Grind: Espresso", or "12oz Grind: Espresso" where the size stays.
+      const before = kv[1].match(/^(.*?)\s*grind(\s*type)?\s*$/i);
+      if (before) out.push({ raw: kv[2], rest: before[1] ? join(s, before[1]) : join(s), labelled: true });
       continue;
     }
     if (!SIZE.test(seg)) out.push({ raw: seg, rest: join(s) });
@@ -152,7 +154,9 @@ export function nameCandidates(name: string): Candidate[] {
   }
   // "Grind: Espresso" with no separator, anywhere after the coffee name.
   const label = name.match(/^(.*\S)\s+grind\s*:\s*(.+)$/i);
-  if (label) out.push({ raw: label[2], rest: label[1].replace(/\s*[-–—|,/]\s*$/, ''), labelled: true });
+  // Skipped when a separated segment already carried the label, so a rejected
+  // "Grind: Turkish - 12oz" isn't asked again as "Turkish - 12oz".
+  if (label && !out.some(c => c.labelled)) out.push({ raw: label[2], rest: label[1].replace(/\s*[-–—|,/]\s*$/, ''), labelled: true });
   // Trailing words with no separator, e.g. "Sure Thing 12oz Espresso".
   const words = name.trim().split(/\s+/);
   for (let k = 1; k <= Math.min(3, words.length - 1); k++) {

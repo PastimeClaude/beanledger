@@ -131,6 +131,18 @@ describe('review regressions', () => {
   });
 });
 
+describe('second review', () => {
+  it('asks about a rejected label once, not again with the size attached', () => {
+    const c = config({ column: null });
+    const knowsSize = (n: string) => n.toLowerCase() === 'house - 12oz';
+    const first = detectGrind(c, 'House - Grind: Turkish - 12oz', '', knowsSize);
+    expect(first.questions).toEqual([{ kind: 'unknown', raw: 'Turkish', suggestion: null, source: 'name' }]);
+    const after = detectGrind(learnGrind(c, 'Turkish', { notGrind: true }), 'House - Grind: Turkish - 12oz', '', knowsSize);
+    expect(after).toMatchObject({ productName: 'House - Grind: Turkish - 12oz', grind: null, questions: [] });
+    expect(nameCandidates('House - Grind: Turkish - 12oz').filter(x => x.labelled).map(x => x.raw)).toEqual(['Turkish']);
+  });
+});
+
 describe('learnGrind', () => {
   it('adds a spelling, moves it between grinds, and records not-a-grind words', () => {
     let c = learnGrind(config(), 'Frnch Press', { grind: 'French Press' });

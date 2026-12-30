@@ -713,6 +713,10 @@
                 <strong>{match.productName}</strong>
                 <span class="qty-badge">Qty: {match.quantity}</span>
               </div>
+              {#if match.grindNamePending}
+                <!-- Mapping now would save the full name as an alias and hide the grind question. -->
+                <p class="grind-wait" role="note">Answer the grind question above first. The product to match depends on whether that word is a grind.</p>
+              {:else}
 
               {#if skuErrors[match.productName]}<p class="sku-error" role="alert">{skuErrors[match.productName]}</p>{/if}
               {#if skuConflicts[match.productName] && addingSkus[match.productName]}
@@ -907,6 +911,7 @@
                   </button>
                 </div>
               {/if}
+              {/if}
             </div>
           {/each}
         </div>
@@ -1025,6 +1030,7 @@
   .grind-chip.ground { font-weight:700; }
   .grind-chip.pending { border-style:dashed; }
   .grind-src { display:block; font-size:11px; color:var(--text-muted); }
+  .grind-wait { font-size:12px; color:var(--text-muted); margin:6px 0 0; }
   .grind-conflict { display:block; font-size:11px; color:var(--danger); }
   .bundle-options { margin:16px 0; padding:12px; border:1px solid var(--border); font-size:12px; line-height:1.5; }
   .bundle-options label {display:block;margin-bottom:6px;font-weight:600;}
