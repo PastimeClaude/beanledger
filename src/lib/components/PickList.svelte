@@ -119,7 +119,7 @@
               <div class="group-section" data-group={group.label}>
                 <h5 class="group-heading"><span>{group.label}</span><span>{formatWeight(group.totalLbs,units)}</span></h5>
                 {#each [...group.items].sort((a,b)=>(pickSort==='size' ? b.lbs-a.lbs || a.name.localeCompare(b.name) : a.name.localeCompare(b.name)) || grindOrder(a.grind,b.grind)) as item}
-                  <div class="pick-item"><span class="checkbox" aria-hidden="true"></span><span class="item-name">{item.name}{#if item.grind}<span class="item-grind ground">{item.grind}</span>{/if}{#if item.fromShelf}<span class="item-shelf">Pull {item.fromShelf} from shelf</span>{/if}</span><strong class="item-qty">×{item.qty}{#if item.fromShelf}<small class="item-ordered">{item.ordered} ordered</small>{/if}</strong><span class="item-weight">{formatWeight(item.totalLbs,units)}</span></div>
+                  <div class="pick-item"><span class="checkbox" aria-hidden="true"></span><span class="item-name">{item.name}{#if item.grind}<span class="item-grind ground">Grind: {item.grind}</span>{/if}{#if item.fromShelf}<span class="item-shelf">Pull {item.fromShelf} from shelf</span>{/if}</span><strong class="item-qty">×{item.qty}{#if item.fromShelf}<small class="item-ordered">{item.ordered} ordered</small>{/if}</strong><span class="item-weight">{formatWeight(item.totalLbs,units)}</span></div>
                 {/each}
               </div>
             {/each}

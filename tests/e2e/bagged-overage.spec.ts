@@ -86,7 +86,7 @@ test('bagged overage fills the next roast day by product and grind, for that day
   await expect(items.nth(0)).toContainText('Pull 2 from shelf');
   await expect(items.nth(0)).toContainText('×4');
   await expect(items.nth(0)).toContainText('6 ordered');
-  await expect(items.nth(1)).toContainText('Espresso');
+  await expect(items.nth(1).locator('.item-grind')).toHaveText('Grind: Espresso');
   await expect(items.nth(1)).toContainText('Pull 1 from shelf');
   await expect(items.nth(1)).toContainText('×1');
   await expect(page.locator('.footer-summary')).toContainText('To bag · 5 units');
