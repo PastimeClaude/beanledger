@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { query, withTransaction } from '$lib/db';
+import { DayFinishedError } from '$lib/server/validate';
 
 /**
  * GET /api/imports?date=YYYY-MM-DD
@@ -52,7 +53,14 @@ export const DELETE: RequestHandler = async ({ url, locals }) => {
   }
 
   // Keep source records and expanded orders consistent if deletion fails.
-  await withTransaction(async client => {
+  const finished = await withTransaction(async client => {
+    // A finished day keeps its imports until it's reopened.
+    const day = await client.query<{ status: string }>(
+      `SELECT d.status FROM imports i JOIN production_days d ON d.tenant_id = i.tenant_id AND d.production_date = i.production_date
+       WHERE i.id = $1 AND i.tenant_id = $2 FOR SHARE OF d`,
+      [importId, locals.tenant!.id]
+    );
+    if (day.rows[0]?.status === 'completed') return true;
     await client.query(
       'DELETE FROM orders WHERE import_batch_id = $1 AND tenant_id = $2',
       [importId, locals.tenant!.id]
@@ -63,7 +71,9 @@ export const DELETE: RequestHandler = async ({ url, locals }) => {
       'DELETE FROM imports WHERE id = $1 AND tenant_id = $2',
       [importId, locals.tenant!.id]
     );
+    return false;
   });
+  if (finished) return json({ error: new DayFinishedError().message }, { status: 409 });
 
   return json({ success: true });
 };

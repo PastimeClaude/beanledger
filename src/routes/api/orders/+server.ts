@@ -6,6 +6,7 @@ import {
   handle, readBody, requireNumber, requireDate, optionalId, requireId, paramDate, paramId, ValidationError
 } from '$lib/server/validate';
 import { WHOLE_BEAN } from '$lib/csv/grind';
+import { assertDayOpen } from '$lib/server/day-lock';
 
 /** A grind name, or null for Whole Bean. */
 function readGrind(value: unknown): string | null {
@@ -74,6 +75,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     // its own line and deleting an import never takes manual bags with it.
     if (body.merge === true) {
       return withTransaction(async (client) => {
+        await assertDayOpen(client, tenantId, productionDate);
         await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`manual-order:${tenantId}:${productId}:${productionDate}:${grind ?? ''}`]);
         const found = await client.query<Order>(
           `SELECT * FROM orders WHERE tenant_id = $1 AND product_id = $2 AND production_date = $3
@@ -95,13 +97,16 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       });
     }
 
-    const result = await query(
-      `INSERT INTO orders (id, product_id, qty, production_date, tenant_id, grind)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       RETURNING *`,
-      [id, productId, qty, productionDate, tenantId, grind]
-    );
-    return json(result.rows[0], { status: 201 });
+    return withTransaction(async (client) => {
+      await assertDayOpen(client, tenantId, productionDate);
+      const result = await client.query(
+        `INSERT INTO orders (id, product_id, qty, production_date, tenant_id, grind)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING *`,
+        [id, productId, qty, productionDate, tenantId, grind]
+      );
+      return json(result.rows[0], { status: 201 });
+    });
   });
 };
 
@@ -116,21 +121,22 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
     if (!(await productExists(productId, tenantId))) {
       return json({ error: 'product_id does not name one of your products' }, { status: 400 });
     }
-    const result = await query(
-      `UPDATE orders
-       SET product_id = $2, qty = $3, production_date = $4
-       WHERE id = $1 AND tenant_id = $5
-       RETURNING *`,
-      [
-        requireId(body),
-        productId,
-        requireNumber(body, 'qty', { min: 1, max: 100000, integer: true }),
-        requireDate(body, 'production_date'),
-        tenantId
-      ]
-    );
-    if (!result.rows[0]) return json({ error: 'Order not found' }, { status: 404 });
-    return json(result.rows[0]);
+    const orderId = requireId(body);
+    const qty = requireNumber(body, 'qty', { min: 1, max: 100000, integer: true });
+    const productionDate = requireDate(body, 'production_date');
+    return withTransaction(async (client) => {
+      // Neither the day it's on nor the day it moves to may be finished.
+      const current = await client.query<{ day: string }>('SELECT production_date::text AS day FROM orders WHERE id = $1 AND tenant_id = $2', [orderId, tenantId]);
+      if (!current.rows[0]) return json({ error: 'Order not found' }, { status: 404 });
+      for (const day of [...new Set([current.rows[0].day, productionDate])].sort()) await assertDayOpen(client, tenantId, day);
+      const result = await client.query(
+        `UPDATE orders SET product_id = $2, qty = $3, production_date = $4
+         WHERE id = $1 AND tenant_id = $5 RETURNING *`,
+        [orderId, productId, qty, productionDate, tenantId]
+      );
+      if (!result.rows[0]) return json({ error: 'Order not found' }, { status: 404 });
+      return json(result.rows[0]);
+    });
   });
 };
 
@@ -141,15 +147,24 @@ export const DELETE: RequestHandler = async ({ url, locals }) => {
     const id = url.searchParams.get('id');
     const date = url.searchParams.get('date');
     if (date) {
-      await query('DELETE FROM orders WHERE production_date = $1 AND tenant_id = $2', [paramDate(date, 'date'), tenantId]);
-      return json({ success: true });
+      const day = paramDate(date, 'date');
+      return withTransaction(async (client) => {
+        await assertDayOpen(client, tenantId, day);
+        await client.query('DELETE FROM orders WHERE production_date = $1 AND tenant_id = $2', [day, tenantId]);
+        return json({ success: true });
+      });
     }
     if (id) {
       const bundled = await query('SELECT 1 FROM orders WHERE id=$1 AND tenant_id=$2 AND bundle_line_id IS NOT NULL', [paramId(id,'id'),tenantId]);
       if (bundled.rows.length) return json({error:'Bundle components cannot be removed individually. Delete the source import to remove the bundle.'},{status:409});
-      const result = await query('DELETE FROM orders WHERE id = $1 AND tenant_id = $2 RETURNING id', [paramId(id, 'id'), tenantId]);
-      if (result.rows.length === 0) return json({ error: 'Order not found' }, { status: 404 });
-      return json({ success: true });
+      const orderId = paramId(id, 'id');
+      return withTransaction(async (client) => {
+        const found = await client.query<{ day: string }>('SELECT production_date::text AS day FROM orders WHERE id = $1 AND tenant_id = $2', [orderId, tenantId]);
+        if (!found.rows[0]) return json({ error: 'Order not found' }, { status: 404 });
+        await assertDayOpen(client, tenantId, found.rows[0].day);
+        await client.query('DELETE FROM orders WHERE id = $1 AND tenant_id = $2', [orderId, tenantId]);
+        return json({ success: true });
+      });
     }
     return json({ error: 'Missing id or date' }, { status: 400 });
   });

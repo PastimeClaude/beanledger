@@ -118,6 +118,28 @@
     }
   }
 
+  // A finished day is read-only until it's reopened.
+  const dayLocked = $derived(dayStatus === 'completed');
+  let reopening = $state(false);
+  /** Reopen as the active day, or as scheduled when another day is active. */
+  async function reopenDay() {
+    if (!confirm('Reopen this roast day? Its packaging usage is put back until you finish it again.')) return;
+    reopening = true;
+    try {
+      for (const status of ['active', 'scheduled']) {
+        const res = await fetch(`/api/production-days/${productionDate}`, {
+          method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status })
+        });
+        if (res.ok) break;
+        if (!(res.status === 409 && status === 'active')) { alert((await res.json().catch(() => ({}))).error || 'Could not reopen the day.'); break; }
+      }
+      await loadProductionDayStatus();
+      await loadData();
+    } finally {
+      reopening = false;
+    }
+  }
+
   async function markAsActive() {
     try {
       const res = await fetch(`/api/production-days/${productionDate}`, {
@@ -328,7 +350,7 @@
     await fetch('/api/leftovers', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ group_id: groupId, component_id: componentId, lbs: value })
+      body: JSON.stringify({ group_id: groupId, component_id: componentId, lbs: value, date: productionDate })
     });
   }
 
@@ -396,8 +418,15 @@
       {#if dayStatus === 'active' || dayStatus === 'scheduled'}
         <button class="finish-button" onclick={finishRoastDay}>Finish Roast Day</button>
       {/if}
+      {#if dayLocked}
+        <button class="active-button" onclick={reopenDay} disabled={reopening}>{reopening ? 'Reopening…' : 'Reopen Day'}</button>
+      {/if}
     </div>
   </div>
+
+  {#if dayLocked}
+    <div class="locked-flag" role="status">This roast day is finished. Its orders, imports and the carryover it started with are locked. Reopen the day to change them.</div>
+  {/if}
 
   {#if archivedBundleLines.length}
     <div class="archived-flag" role="status">
@@ -406,11 +435,11 @@
     </div>
   {/if}
 
-  <CsvImport productionDate={productionDate} onImportComplete={loadData} />
-  <ImportHistory bind:this={importHistory} productionDate={productionDate} onDelete={loadData} />
+  {#if !dayLocked}<CsvImport productionDate={productionDate} onImportComplete={loadData} />{/if}
+  <ImportHistory bind:this={importHistory} productionDate={productionDate} onDelete={loadData} locked={dayLocked} />
 
   <div class="search-and-sort">
-    <button class="add-manual-btn" onclick={openManualAdd}>
+    <button class="add-manual-btn" onclick={openManualAdd} disabled={dayLocked} title={dayLocked ? 'Reopen the day to add products' : undefined}>
       + Add Manual Product
     </button>
     <div class="sort-control">
@@ -444,7 +473,7 @@
               {:else}{group.label}<small>No orders</small>{/if}
             </th>
             <td role="cell"><span class="mobile-label" aria-hidden="true">Total</span>{formatWeight(calc.totalLbs, $units)}</td>
-            <td role="cell"><span class="mobile-label" aria-hidden="true">Leftover</span><input aria-label="{group.label} leftover ({unitLabel($units)})" type="number" step="0.01" class="leftover-input"
+            <td role="cell"><span class="mobile-label" aria-hidden="true">Leftover</span><input aria-label="{group.label} leftover ({unitLabel($units)})" type="number" step="0.01" class="leftover-input" disabled={dayLocked}
               value={toUnits(leftovers[group.id] ?? 0, $units).toFixed(2)}
               onchange={(e) => { const lbs = parseWeight(e.currentTarget.value, $units); updateLeftover(group.id, isFinite(lbs) ? lbs : 0); }}
               onwheel={(e) => e.currentTarget.blur()} /></td>
@@ -467,7 +496,7 @@
             <tr role="row" class="component-row" class:idle={calc.totalLbs === 0 && component.extraBatches === 0} class:extra-row={component.extraBatches > 0}>
               <th role="rowheader" scope="row"><span class="branch" aria-hidden="true">{i === calc.components.length - 1 ? '└─' : '├─'}</span>{component.name} <small>{component.pct}%</small></th>
               <td role="cell"><span class="mobile-label" aria-hidden="true">Share</span>{calc.totalLbs > 0 ? formatWeight(component.share, $units) : '—'}</td>
-              <td role="cell"><span class="mobile-label" aria-hidden="true">Leftover</span><input aria-label="{group.label}: {component.name} leftover ({unitLabel($units)})" type="number" step="0.01" class="leftover-input component-leftover"
+              <td role="cell"><span class="mobile-label" aria-hidden="true">Leftover</span><input aria-label="{group.label}: {component.name} leftover ({unitLabel($units)})" type="number" step="0.01" class="leftover-input component-leftover" disabled={dayLocked}
                 value={toUnits(leftovers[leftoverKey(group.id, component.id)] ?? 0, $units).toFixed(2)}
                 onchange={(e) => { const lbs = parseWeight(e.currentTarget.value, $units); updateLeftover(group.id, isFinite(lbs) ? lbs : 0, component.id); }}
                 onwheel={(e) => e.currentTarget.blur()} /></td>
@@ -484,7 +513,7 @@
             <tr role="row" class="order-row">
               <th role="rowheader" scope="row">{product.name} <small>×{order.qty}{order.grind ? ` · Grind: ${order.grind}` : ''}{order.bundle_line_id ? ' · Bundle' : order.import_batch_id?.trim() ? ' · Imported' : ' · Manual'}</small>{#if order.bundle_archived}<span class="flag-tag outline">Archived bundle · {order.bundle_snapshot?.name}</span>{/if}</th>
               <td role="cell"><span class="mobile-label" aria-hidden="true">Order total</span>{formatWeight(product.lbs * order.qty, $units)}</td>
-              <td role="cell" colspan="4"><button class="remove-order" onclick={() => deleteOrder(order.id)} aria-label="Remove {product.name} from production day">Remove</button></td>
+              <td role="cell" colspan="4">{#if !dayLocked}<button class="remove-order" onclick={() => deleteOrder(order.id)} aria-label="Remove {product.name} from production day">Remove</button>{/if}</td>
             </tr>
           {/each}
         </tbody>
@@ -667,6 +696,8 @@
     border-color: var(--accent-hover);
   }
 
+  .locked-flag { margin: 0 0 16px; padding: 10px 14px; border: 1px solid var(--border); border-left: 4px solid var(--text); background: var(--bg-raised); font-size: 12px; }
+  .add-manual-btn:disabled { opacity: .5; cursor: not-allowed; }
   .status-badge {
     display: inline-block;
     padding: 3px 8px;
