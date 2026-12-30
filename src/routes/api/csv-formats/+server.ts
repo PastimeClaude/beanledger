@@ -2,6 +2,7 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { query } from '$lib/db';
 import { validateNameRules, NameRuleError } from '$lib/csv/formats/name-rules';
+import { validateGrindConfig, GrindConfigError } from '$lib/csv/grind';
 import { newId } from '$lib/server/ids';
 import {
   handle, readBody, requireString, optionalString, optionalId, requireId, optionalBoolean, paramId, ValidationError
@@ -25,7 +26,14 @@ function formatConfig(value: unknown): CsvFormatConfig {
     if (err instanceof NameRuleError) throw new ValidationError(err.message);
     throw err;
   }
+  let grind;
+  try { grind = validateGrindConfig(config.grind); }
+  catch (err) {
+    if (err instanceof GrindConfigError) throw new ValidationError(err.message);
+    throw err;
+  }
   return {
+    ...(grind ? { grind } : {}),
     nameCleanupRules,
     productNameColumn: name as CsvFormatConfig['productNameColumn'],
     quantityColumn: config.quantityColumn,

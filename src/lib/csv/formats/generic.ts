@@ -1,6 +1,7 @@
 import type { CsvRow } from '../types';
 import { parseCsv } from './types';
 import { compileNameRules, NameRuleError } from './name-rules';
+import type { GrindConfig } from '../grind';
 
 /**
  * Product name field specification.
@@ -24,6 +25,7 @@ export interface GenericFormatConfig {
   /** When true, sum quantities for rows with the same product name */
   aggregate?: boolean;
   nameCleanupRules?: string[];
+  grind?: GrindConfig;
 }
 
 /**
@@ -91,6 +93,7 @@ export interface NameChange {
   original: string;
   cleaned: string;
   quantity: number;
+  grindText?: string;
 }
 
 export function parseWithConfig(csvText: string, config: GenericFormatConfig): CsvRow[] {
@@ -118,6 +121,9 @@ export function parseWithConfigDetails(
   }
 
   const qtyCol = headerIndex.get(config.quantityColumn.toLowerCase().trim())!;
+  const grindColumn = config.grind?.column?.toLowerCase().trim();
+  const grindCol = grindColumn ? headerIndex.get(grindColumn) : undefined;
+  if (grindColumn && grindCol === undefined) throw new Error(`Grind column not found in CSV headers: ${config.grind!.column}`);
 
   const rows: CsvRow[] = [];
   const tally = new Map<string, number>();
@@ -128,17 +134,18 @@ export function parseWithConfigDetails(
 
     if (!original) continue;
     const productName = cleanName(original);
-    if (preserveSourceQuantities) names.push({ record: index + 2, original, cleaned: productName, quantity: Number(cols[qtyCol]) });
+    const grindText = grindCol === undefined ? undefined : (cols[grindCol] ?? '');
+    if (preserveSourceQuantities) names.push({ record: index + 2, original, cleaned: productName, quantity: Number(cols[qtyCol]), grindText });
     if (isNaN(qty) || qty <= 0) continue;
     if (!productName.trim()) {
       throw new NameRuleError(`CSV record ${index + 2}: cleanup removed the entire product name. Adjust the rules before importing.`);
     }
-    if (!preserveSourceQuantities) names.push({ record: index + 2, original, cleaned: productName, quantity: qty });
+    if (!preserveSourceQuantities) names.push({ record: index + 2, original, cleaned: productName, quantity: qty, grindText });
 
     if (config.aggregate) {
       tally.set(productName, (tally.get(productName) || 0) + qty);
     } else {
-      rows.push({ productName, quantity: qty });
+      rows.push({ productName, quantity: qty, ...(grindText === undefined ? {} : { grindText, record: index + 2 }) });
     }
   }
 

@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { withTransaction } from '$lib/db';
 import { parseOrderCsv, matchProducts, type CsvRow, type MatchResult } from '$lib/csv';
 import { parseWithConfigDetails, type NameChange } from '$lib/csv/formats/generic';
+import { detectGrind, questionKey, type GrindConfig, type GrindQuestion } from '$lib/csv/grind';
 import { newId } from '$lib/server/ids';
 import { loadBundles } from '$lib/server/bundles';
 import { bundleNameKey, bundleLineName, revisionFor, expandBundle, type BundleSnapshot } from '$lib/bundles';
@@ -33,11 +34,13 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       let sourceRecords: NameChange[];
       let nameChanges: NameChange[] = [];
       let aggregate = false;
+      let grindConfig: GrindConfig | undefined;
       if (formatId) {
         const formats = await client.query<CsvFormat>('SELECT config FROM csv_formats WHERE id=$1 AND tenant_id=$2 AND active=true FOR SHARE', [formatId,tenantId]);
         if (!formats.rows.length) throw new ValidationError('CSV format not found');
         const config = formats.rows[0].config;
         aggregate = config.aggregate === true;
+        grindConfig = config.grind && (config.grind.fromName || config.grind.column) ? config.grind : undefined;
         try {
           const parsed = parseWithConfigDetails(csvText, {...config, aggregate:false}, true);
           csvRows = parsed.rows;
@@ -77,16 +80,47 @@ export const POST: RequestHandler = async ({ request, locals }) => {
           bundleErrors.push({record:row.record,name:row.cleaned,error:err instanceof Error ? err.message : 'Invalid bundle'});
         }
       }
-      let plainRows = csvRows.filter(r=>!bundleNames.has(bundleNameKey(r.productName)));
+      const lower = (n:string) => n.toLowerCase();
+      const knownName = (n:string) => typeof manualMatches[n] === 'string'
+        || products.some(p=>lower(p.name)===lower(n)) || aliases.some(a=>lower(a.alias_name)===lower(n));
+      type GrindRow = CsvRow & { grind:string|null; grindSource:'name'|'column'|null; grindConflict:{name:string;column:string}|null; grindQuestion:string|null; grindNamePending:boolean; sourceName:string };
+      const grindQuestions = new Map<string, GrindQuestion & { key:string; records:number[]; names:string[] }>();
+      let plainRows: GrindRow[] = csvRows.filter(r=>!bundleNames.has(bundleNameKey(r.productName))).map(row => {
+        const plain = { ...row, grind:null, grindSource:null, grindConflict:null, grindQuestion:null, grindNamePending:false, sourceName:row.productName };
+        if (!grindConfig) return plain;
+        const found = detectGrind(grindConfig, row.productName, row.grindText ?? '', knownName);
+        let key: string | null = null;
+        for (const question of found.questions) {
+          const k = questionKey(question);
+          key ??= k;
+          const q = grindQuestions.get(k) ?? { ...question, key:k, records:[], names:[] };
+          if (row.record) q.records.push(row.record);
+          if (!q.names.includes(row.productName)) q.names.push(row.productName);
+          grindQuestions.set(k, q);
+        }
+        return { ...plain, productName:found.productName, grind:found.grind, grindSource:found.source, grindConflict:found.conflict, grindQuestion:key,
+          grindNamePending:found.questions.some(q=>q.source==='name') };
+      });
       if (aggregate) {
-        const tally = new Map<string,number>();
-        for (const row of plainRows) tally.set(row.productName,(tally.get(row.productName)??0)+row.quantity);
-        plainRows = [...tally].map(([productName,quantity])=>({productName,quantity}));
+        // Same product and same grind combine. Different grinds stay apart for the pick list.
+        const tally = new Map<string,GrindRow>();
+        for (const row of plainRows) {
+          const k = `${row.productName}\u0000${row.grind ?? ''}`;
+          const seen = tally.get(k);
+          if (!seen) { tally.set(k, { ...row }); continue; }
+          seen.quantity += row.quantity;
+          seen.grindConflict ??= row.grindConflict;
+          seen.grindQuestion ??= row.grindQuestion;
+          seen.grindNamePending ||= row.grindNamePending;
+        }
+        plainRows = [...tally.values()];
       }
-      const plainMatches = matchProducts(plainRows,products,aliases).map(match=>{
+      const plainMatches = matchProducts(plainRows,products,aliases).map((match,i)=>{
+        const { grind, grindSource, grindConflict, grindQuestion, grindNamePending, sourceName } = plainRows[i];
+        const withGrind = { ...match, grind, grindSource, grindConflict, grindQuestion, grindNamePending, sourceName };
         const id = manualMatches[match.productName];
         const product = typeof id === 'string' ? products.find(p=>p.id===id) : undefined;
-        return product ? {...match,matchedProduct:product,confidence:'exact' as const} : match;
+        return product ? {...withGrind,matchedProduct:product,confidence:'exact' as const} : withGrind;
       });
       const expandedMatches: MatchResult[] = bundleLines.flatMap(line=>line.components.map(c=>({
         productName:`${line.name} · record ${line.source_record} → ${c.name}`, quantity:c.quantity,
@@ -95,16 +129,18 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       const matches = [...plainMatches,...expandedMatches];
       const unmatched = plainMatches.filter(m=>!m.matchedProduct).length;
       // Include unmatched rows too. A catalog change can add, remove or redirect a match.
-      const productLines = plainMatches.map(({ productName, quantity, matchedProduct: product }) => ({
-        productName, quantity,
+      const productLines = plainMatches.map(({ productName, quantity, matchedProduct: product, grind }) => ({
+        productName, quantity, grind,
         product: product && { id: product.id, name: product.name, lbs: product.lbs, group_id: product.group_id }
       }));
       const bundlePreviewToken = createHash('sha256').update(JSON.stringify({
         tenantId, csvText, productionDate, formatId, bundleHandling, bundleLines, skippedBundles, productLines
       })).digest('hex');
-      const response = {matches,unmatched,total:matches.length,nameChanges,bundleLines,bundleErrors,bundlePreviewToken,skippedBundles};
+      const response = {matches,unmatched,total:matches.length,nameChanges,bundleLines,bundleErrors,bundlePreviewToken,skippedBundles,
+        grindQuestions:[...grindQuestions.values()]};
       if (body.confirm !== true) return json(response);
       if (bundleErrors.length) throw new ValidationError('Resolve every bundle issue and preview again before importing.');
+      if (grindQuestions.size) throw new ValidationError('Answer the grind questions on the preview before importing.');
       // A rename can remove the last bundle match between preview and confirmation.
       const checkPreview = body.bundlePreviewToken !== undefined || bundleLines.length > 0 || skippedBundles.length > 0;
       if (checkPreview && body.bundlePreviewToken !== bundlePreviewToken) {
@@ -116,8 +152,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       await client.query('INSERT INTO imports (id,filename,production_date,tenant_id,order_count) VALUES ($1,$2,$3,$4,$5)',
         [importId,filename,productionDate,tenantId,created]);
       for (const match of matched) {
-        await client.query('INSERT INTO orders (id,product_id,qty,production_date,tenant_id,import_batch_id) VALUES ($1,$2,$3,$4,$5,$6)',
-          [newId('ord'),match.matchedProduct!.id,match.quantity,productionDate,tenantId,importId]);
+        await client.query('INSERT INTO orders (id,product_id,qty,production_date,tenant_id,import_batch_id,grind) VALUES ($1,$2,$3,$4,$5,$6,$7)',
+          [newId('ord'),match.matchedProduct!.id,match.quantity,productionDate,tenantId,importId,match.grind ?? null]);
       }
       for (const line of bundleLines) {
         const id = newId('bline');

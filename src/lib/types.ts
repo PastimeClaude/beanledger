@@ -56,6 +56,8 @@ export interface Order {
   qty: number;
   production_date: string;
   import_batch_id?: string | null; // NULL = manual, non-NULL = CSV import
+  /** NULL = Whole Bean */
+  grind?: string | null;
 }
 
 export interface Leftover {
@@ -122,6 +124,8 @@ export interface CsvFormatConfig {
   productNameColumn: string | { template: string };
   quantityColumn: string;
   aggregate?: boolean;
+  /** Grind detection. Missing means off. */
+  grind?: import('./csv/grind').GrindConfig;
 }
 
 export interface CsvFormat {
