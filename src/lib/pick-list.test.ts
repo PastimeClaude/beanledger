@@ -30,3 +30,12 @@ it('excludes external-pick products from package and bundle rows without mutatin
   const original=calcGroup(groups[0],orders,products.map(p=>({...p,include_in_pick_list:true})),0,{standard:20});
   expect(roast.totalLbs).toBe(6);expect(roast.batchesUp).toBe(original.batchesUp);expect(roast.neededRoasted).toBe(original.neededRoasted);
 });
+it('gives each grind its own line but counts a product once', () => {
+  const groups = [{ id: 'b', label: 'House', type: 'blend' }] as RoastGroup[];
+  const products = [{ id: 'p1', name: 'House 12oz', group_id: 'b', lbs: .75 }] as Product[];
+  const orders = [{ product_id: 'p1', qty: 3 }, { product_id: 'p1', qty: 1, grind: 'Drip' }, { product_id: 'p1', qty: 2 }] as Order[];
+  const list = buildPickList(orders, products, groups);
+  expect(list.groups[0].items.map(i => [i.grind, i.qty])).toEqual([[null, 5], ['Drip', 1]]);
+  expect(list.productCount).toBe(1);
+  expect(list.totalQty).toBe(6);
+});

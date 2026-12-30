@@ -425,7 +425,7 @@
               {#each preview.rows.slice(0, 10) as row}
                 {@const found = grindConfig ? detectGrind(grindConfig, row.productName, row.grindText ?? '', () => false) : null}
                 <div class="preview-row">
-                  <span class="preview-name">{found ? found.productName : row.productName}{#if found}<span class="preview-grind">{found.question ? `${found.question.raw}? (asked on import)` : found.grind ?? WHOLE_BEAN}</span>{/if}</span>
+                  <span class="preview-name">{found ? found.productName : row.productName}{#if found}<span class="preview-grind">{found.questions.length ? `${found.questions.map(q=>q.raw).join(', ')}? (asked on import)` : found.grind ?? WHOLE_BEAN}</span>{/if}</span>
                   <span class="preview-qty">× {row.quantity}</span>
                 </div>
               {/each}

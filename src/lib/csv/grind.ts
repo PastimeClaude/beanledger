@@ -114,7 +114,7 @@ export function lookupGrind(config: GrindConfig, text: string): Lookup {
 }
 
 /** loose: trailing words with no separator. Only used when what's left is a known product. */
-interface Candidate { raw: string; rest: string; loose?: boolean }
+interface Candidate { raw: string; rest: string; loose?: boolean; labelled?: boolean }
 
 const NAME_SEP = /(\s+[-–—|/]\s+|,\s+)/;
 
@@ -143,7 +143,7 @@ export function nameCandidates(name: string): Candidate[] {
     const seg = segs[s].trim();
     const kv = seg.match(/^([^:]+):\s*(.+)$/);
     if (kv) {
-      if (/grind/i.test(kv[1])) out.push({ raw: kv[2], rest: join(s) });
+      if (/grind/i.test(kv[1])) out.push({ raw: kv[2], rest: join(s), labelled: true });
       continue;
     }
     if (!SIZE.test(seg)) out.push({ raw: seg, rest: join(s) });
@@ -152,7 +152,7 @@ export function nameCandidates(name: string): Candidate[] {
   }
   // "Grind: Espresso" with no separator, anywhere after the coffee name.
   const label = name.match(/^(.*\S)\s+grind\s*:\s*(.+)$/i);
-  if (label) out.push({ raw: label[2], rest: label[1].replace(/\s*[-–—|,/]\s*$/, '') });
+  if (label) out.push({ raw: label[2], rest: label[1].replace(/\s*[-–—|,/]\s*$/, ''), labelled: true });
   // Trailing words with no separator, e.g. "Sure Thing 12oz Espresso".
   const words = name.trim().split(/\s+/);
   for (let k = 1; k <= Math.min(3, words.length - 1); k++) {
@@ -163,14 +163,21 @@ export function nameCandidates(name: string): Candidate[] {
   return out.filter(c => c.rest && c.raw.trim());
 }
 
-/** Pieces of a grind or variant column, e.g. "12oz / Grind: Espresso". */
-export function columnCandidates(text: string): string[] {
-  return text.split(/\s*[/|;,]\s*|\s+-\s+/).map(s => s.trim()).filter(Boolean).flatMap(piece => {
+/**
+ * Pieces of a grind or variant column, e.g. "12oz / Grind: Espresso".
+ * labelled: the piece came from a "Grind:" label, so it outranks the rest.
+ */
+export function columnCandidates(text: string): { text: string; labelled: boolean }[] {
+  return text.split(/\s*[/|;,]\s*|\s+-\s+/).map(s => s.trim()).filter(Boolean).flatMap((piece): { text: string; labelled: boolean }[] => {
     const kv = piece.match(/^([^:]+):\s*(.+)$/);
-    if (kv) return /grind/i.test(kv[1]) ? [kv[2]] : [];
-    return SIZE.test(piece) ? [] : [piece];
+    if (kv) return /grind/i.test(kv[1]) ? [{ text: kv[2].trim(), labelled: true }] : [];
+    return SIZE.test(piece) ? [] : [{ text: piece, labelled: false }];
   });
 }
+
+/** When a "Grind:" label is present, only labelled pieces count. */
+const preferLabelled = <T extends { labelled?: boolean }>(items: T[]) =>
+  items.some(i => i.labelled) ? items.filter(i => i.labelled) : items;
 
 export interface GrindQuestion {
   /** fuzzy: close to a known spelling. unknown: a word that might be a grind. */
@@ -187,7 +194,8 @@ export interface GrindResult {
   /** null means Whole Bean */
   grind: string | null;
   source: 'name' | 'column' | null;
-  question: GrindQuestion | null;
+  /** Open questions. The import waits until every one is answered. */
+  questions: GrindQuestion[];
   /** Set when the name and the column name different grinds. The column wins. */
   conflict: { name: string; column: string } | null;
 }
@@ -201,27 +209,29 @@ const asGrind = (g: string) => g === WHOLE_BEAN ? null : g;
  * never loses a word.
  */
 export function detectGrind(config: GrindConfig, name: string, columnText: string, known: (name: string) => boolean): GrindResult {
-  const result: GrindResult = { productName: name, grind: null, source: null, question: null, conflict: null };
+  const result: GrindResult = { productName: name, grind: null, source: null, questions: [], conflict: null };
 
   let column: { grind: string } | null = null;
   let columnQuestion: GrindQuestion | null = null;
   if (config.column && columnText.trim()) {
-    const pieces = columnCandidates(columnText);
-    const looks = pieces.map(p => ({ p, l: lookupGrind(config, p) }));
+    const looks = preferLabelled(columnCandidates(columnText)).map(p => ({ ...p, l: lookupGrind(config, p.text) }));
     const exact = looks.find(x => x.l.kind === 'exact');
     if (exact) column = { grind: exact.l.grind! };
     else {
       const fuzzy = looks.find(x => x.l.kind === 'fuzzy');
       const unknown = looks.filter(x => x.l.kind === 'unknown');
-      if (fuzzy) columnQuestion = { kind: 'fuzzy', raw: fuzzy.p, suggestion: fuzzy.l.grind, source: 'column' };
-      else if (unknown.length === 1) columnQuestion = { kind: 'unknown', raw: unknown[0].p, suggestion: null, source: 'column' };
+      if (fuzzy) columnQuestion = { kind: 'fuzzy', raw: fuzzy.text, suggestion: fuzzy.l.grind, source: 'column' };
+      // A labelled value is always asked about. Unlabelled, only a lone unknown piece is.
+      else if (unknown.length && (unknown[0].labelled || unknown.length === 1)) {
+        columnQuestion = { kind: 'unknown', raw: unknown[0].text, suggestion: null, source: 'column' };
+      }
     }
   }
 
   let fromName: { grind: string; rest: string } | null = null;
-  let nameQuestion: (GrindQuestion & { rest: string }) | null = null;
+  let nameQuestion: GrindQuestion | null = null;
   if (config.fromName && !known(name)) {
-    const looks = nameCandidates(name).map(c => ({ c, l: lookupGrind(config, c.raw) }));
+    const looks = preferLabelled(nameCandidates(name)).map(c => ({ c, l: lookupGrind(config, c.raw) }));
     // A loose candidate counts only when the rest is a product. So does an unknown word.
     const usable = (x: { c: Candidate }, needMatch: boolean) => (!(needMatch || x.c.loose) || known(x.c.rest));
     const pick = (kind: Lookup['kind'], needMatch: boolean) => looks.find(x => x.l.kind === kind && usable(x, needMatch));
@@ -229,27 +239,29 @@ export function detectGrind(config: GrindConfig, name: string, columnText: strin
     if (exact) fromName = { grind: exact.l.grind!, rest: exact.c.rest };
     else {
       const fuzzy = pick('fuzzy', true) ?? pick('fuzzy', false);
-      const unknown = pick('unknown', true);
-      if (fuzzy) nameQuestion = { kind: 'fuzzy', raw: fuzzy.c.raw, suggestion: fuzzy.l.grind, source: 'name', rest: fuzzy.c.rest };
-      else if (unknown) nameQuestion = { kind: 'unknown', raw: unknown.c.raw, suggestion: null, source: 'name', rest: unknown.c.rest };
+      const unknown = pick('unknown', true) ?? looks.find(x => x.c.labelled && x.l.kind === 'unknown');
+      if (fuzzy) nameQuestion = { kind: 'fuzzy', raw: fuzzy.c.raw, suggestion: fuzzy.l.grind, source: 'name' };
+      else if (unknown) nameQuestion = { kind: 'unknown', raw: unknown.c.raw, suggestion: null, source: 'name' };
     }
   }
 
+  // Only a confirmed grind comes off the name. An open question keeps the full
+  // name, so "House - Decaf" never quietly becomes "House".
   if (fromName) result.productName = fromName.rest;
-  else if (nameQuestion) result.productName = nameQuestion.rest;
+  if (columnQuestion) result.questions.push(columnQuestion);
+  if (nameQuestion) result.questions.push(nameQuestion);
 
   if (column) {
     result.grind = asGrind(column.grind); result.source = 'column';
     if (fromName && fromName.grind !== column.grind) result.conflict = { name: fromName.grind, column: column.grind };
   } else if (columnQuestion) {
-    result.question = columnQuestion; result.source = 'column';
+    result.source = 'column';
     result.grind = columnQuestion.suggestion ? asGrind(columnQuestion.suggestion) : null;
   } else if (fromName) {
     result.grind = asGrind(fromName.grind); result.source = 'name';
   } else if (nameQuestion) {
-    const { rest: _rest, ...q } = nameQuestion;
-    result.question = q; result.source = 'name';
-    result.grind = q.suggestion ? asGrind(q.suggestion) : null;
+    result.source = 'name';
+    result.grind = nameQuestion.suggestion ? asGrind(nameQuestion.suggestion) : null;
   }
   return result;
 }

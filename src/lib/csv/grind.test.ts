@@ -53,11 +53,11 @@ describe('candidates', () => {
   it('splits names on separators and keeps the rest intact', () => {
     expect(nameCandidates('Sure Thing - 12oz - Espresso')).toContainEqual({ raw: 'Espresso', rest: 'Sure Thing - 12oz' });
     expect(nameCandidates('Sure Thing - 2lb Espresso')).toContainEqual({ raw: 'Espresso', rest: 'Sure Thing - 2lb' });
-    expect(nameCandidates('Sure Thing - 12oz Grind: Espresso')).toContainEqual({ raw: 'Espresso', rest: 'Sure Thing - 12oz' });
+    expect(nameCandidates('Sure Thing - 12oz Grind: Espresso')).toContainEqual({ raw: 'Espresso', rest: 'Sure Thing - 12oz', labelled: true });
   });
   it('reads variant columns', () => {
-    expect(columnCandidates('12oz / Grind: Espresso')).toEqual(['Espresso']);
-    expect(columnCandidates('Size: 12oz / Automatic drip')).toEqual(['Automatic drip']);
+    expect(columnCandidates('12oz / Grind: Espresso')).toEqual([{ text: 'Espresso', labelled: true }]);
+    expect(columnCandidates('Size: 12oz / Automatic drip')).toEqual([{ text: 'Automatic drip', labelled: false }]);
   });
 });
 
@@ -65,7 +65,7 @@ describe('detectGrind', () => {
   const c = config();
   it('takes the grind off the name and matches what is left', () => {
     expect(detectGrind(c, 'Sure Thing - 2lb Espresso', '', known))
-      .toMatchObject({ productName: 'Sure Thing - 2lb', grind: 'Espresso', source: 'name', question: null });
+      .toMatchObject({ productName: 'Sure Thing - 2lb', grind: 'Espresso', source: 'name', questions: [] });
     expect(detectGrind(c, 'Sure Thing 12oz Espresso', '', known))
       .toMatchObject({ productName: 'Sure Thing 12oz', grind: 'Espresso', source: 'name' });
   });
@@ -73,7 +73,7 @@ describe('detectGrind', () => {
     expect(detectGrind(c, 'Espresso Blend - 12oz', '', known)).toMatchObject({ productName: 'Espresso Blend - 12oz', grind: null, source: null });
   });
   it('treats no grind word as Whole Bean', () => {
-    expect(detectGrind(c, 'Sure Thing - 12oz', '', known)).toMatchObject({ grind: null, source: null, question: null });
+    expect(detectGrind(c, 'Sure Thing - 12oz', '', known)).toMatchObject({ grind: null, source: null, questions: [] });
     expect(detectGrind(c, 'Sure Thing - 12oz', '12oz / Whole bean', known)).toMatchObject({ grind: null, source: 'column' });
   });
   it('lets the column win and flags a disagreement', () => {
@@ -81,18 +81,53 @@ describe('detectGrind', () => {
       .toMatchObject({ productName: 'Sure Thing - 2lb', grind: 'Pour Over', source: 'column', conflict: { name: 'Espresso', column: 'Pour Over' } });
   });
   it('asks about a near miss', () => {
-    expect(detectGrind(c, 'Sure Thing - 12oz', '12oz / Frnch Press', known).question)
-      .toEqual({ kind: 'fuzzy', raw: 'Frnch Press', suggestion: 'French Press', source: 'column' });
+    expect(detectGrind(c, 'Sure Thing - 12oz', '12oz / Frnch Press', known).questions)
+      .toEqual([{ kind: 'fuzzy', raw: 'Frnch Press', suggestion: 'French Press', source: 'column' }]);
   });
   it('asks about an unknown word only when the product matches without it', () => {
     const r = detectGrind(c, 'Ethiopia Guji - 12oz - Turkish', '', known);
-    expect(r.productName).toBe('Ethiopia Guji - 12oz');
-    expect(r.question).toEqual({ kind: 'unknown', raw: 'Turkish', suggestion: null, source: 'name' });
-    expect(detectGrind(c, 'Kenya AA - 12oz - Turkish', '', known).question).toBeNull();
+    // The name stays whole until the roaster answers.
+    expect(r.productName).toBe('Ethiopia Guji - 12oz - Turkish');
+    expect(r.questions).toEqual([{ kind: 'unknown', raw: 'Turkish', suggestion: null, source: 'name' }]);
+    expect(detectGrind(c, 'Kenya AA - 12oz - Turkish', '', known).questions).toEqual([]);
   });
   it('does nothing when the format has grind detection switched off', () => {
     expect(detectGrind({ ...c, fromName: false, column: null }, 'Sure Thing - 2lb Espresso', '', known))
       .toMatchObject({ productName: 'Sure Thing - 2lb Espresso', grind: null });
+  });
+});
+
+describe('review regressions', () => {
+  const c = config();
+  const onlyHouse = (n: string) => n.toLowerCase() === 'house';
+
+  it('keeps an uncertain word on the name even when the column sets the grind', () => {
+    const r = detectGrind(c, 'House - Decaf', 'Drip', onlyHouse);
+    expect(r).toMatchObject({ productName: 'House - Decaf', grind: 'Drip', source: 'column' });
+    expect(r.questions).toEqual([{ kind: 'unknown', raw: 'Decaf', suggestion: null, source: 'name' }]);
+    // "Not a grind" leaves the full name to match, with the column grind.
+    const after = detectGrind(learnGrind(c, 'Decaf', { notGrind: true }), 'House - Decaf', 'Drip', onlyHouse);
+    expect(after).toMatchObject({ productName: 'House - Decaf', grind: 'Drip', questions: [] });
+    // "Yes, a grind" takes it off.
+    const asGrind = detectGrind(learnGrind(c, 'Decaf', { grind: 'Decaf' }), 'House - Decaf', 'Drip', onlyHouse);
+    expect(asGrind).toMatchObject({ productName: 'House', grind: 'Drip', questions: [], conflict: { name: 'Decaf', column: 'Drip' } });
+  });
+
+  it('prefers a labelled grind wherever it sits', () => {
+    for (const text of ['Medium / Grind: Espresso', 'Grind: Espresso / Medium']) {
+      expect(detectGrind(c, 'Sure Thing - 12oz', text, known)).toMatchObject({ grind: 'Espresso', source: 'column', questions: [] });
+    }
+    for (const name of ['Sure Thing - 12oz - Medium - Grind: Espresso', 'Sure Thing - 12oz - Grind: Espresso - Medium']) {
+      expect(detectGrind({ ...c, column: null }, name, '', known).grind).toBe('Espresso');
+    }
+  });
+
+  it('asks about an unfamiliar labelled grind next to other attributes', () => {
+    for (const text of ['Grind: Turkish', 'Gift / Grind: Turkish', 'Grind: Turkish / Red', 'Medium / Grind: Turkish']) {
+      const r = detectGrind(c, 'Sure Thing - 12oz', text, known);
+      expect(r.questions, text).toEqual([{ kind: 'unknown', raw: 'Turkish', suggestion: null, source: 'column' }]);
+      expect(r.grind, text).toBeNull();
+    }
   });
 });
 

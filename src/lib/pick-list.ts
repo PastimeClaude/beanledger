@@ -24,7 +24,9 @@ export function buildPickList(orders:Order[], products:Product[], groups:RoastGr
     }
   }
   const byGroup = new Map<string,{id:string;label:string;type:RoastGroup['type'];totalLbs:number;items:{productId:string;name:string;grind:string|null;lbs:number;qty:number;totalLbs:number}[]}>();
-  let totalQty=0, totalLbs=0, productCount=0;
+  let totalQty=0, totalLbs=0;
+  // Products, not lines: Whole Bean and Drip of one product is one product.
+  const productIds = new Set<string>();
   for (const {productId:id,grind,qty} of quantities.values()) {
     const p=productById.get(id); if(!p) continue;
     const g=groupById.get(p.group_id); if(!g) continue;
@@ -32,12 +34,12 @@ export function buildPickList(orders:Order[], products:Product[], groups:RoastGr
     entry.items.push({productId:id,name:p.name,grind,lbs:p.lbs,qty,totalLbs:p.lbs*qty});
     entry.totalLbs+=p.lbs*qty; byGroup.set(g.id,entry);
     sizeTotals.set(p.lbs,(sizeTotals.get(p.lbs)??0)+qty);
-    totalQty+=qty; totalLbs+=p.lbs*qty; productCount++;
+    totalQty+=qty; totalLbs+=p.lbs*qty; productIds.add(id);
   }
   return {
     groups:[...byGroup.values()].sort(roastGroupOrder),
     sizes:[...sizeTotals].map(([lbs,qty])=>({lbs,qty})).sort((a,b)=>b.lbs-a.lbs),
     bundles:[...bundles.values()].sort((a,b)=>a.snapshot.name.localeCompare(b.snapshot.name) || (a.importId??'').localeCompare(b.importId??'') || a.snapshot.source_record-b.snapshot.source_record),
-    totalQty,totalLbs,productCount
+    totalQty,totalLbs,productCount:productIds.size
   };
 }

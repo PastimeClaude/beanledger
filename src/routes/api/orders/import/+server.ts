@@ -90,12 +90,13 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         if (!grindConfig) return plain;
         const found = detectGrind(grindConfig, row.productName, row.grindText ?? '', knownName);
         let key: string | null = null;
-        if (found.question) {
-          key = questionKey(found.question);
-          const q = grindQuestions.get(key) ?? { ...found.question, key, records:[], names:[] };
+        for (const question of found.questions) {
+          const k = questionKey(question);
+          key ??= k;
+          const q = grindQuestions.get(k) ?? { ...question, key:k, records:[], names:[] };
           if (row.record) q.records.push(row.record);
           if (!q.names.includes(row.productName)) q.names.push(row.productName);
-          grindQuestions.set(key, q);
+          grindQuestions.set(k, q);
         }
         return { ...plain, productName:found.productName, grind:found.grind, grindSource:found.source, grindConflict:found.conflict, grindQuestion:key };
       });

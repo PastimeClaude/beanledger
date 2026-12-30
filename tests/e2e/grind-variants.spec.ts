@@ -121,6 +121,47 @@ test('a word marked "not a grind" stops being asked, and a plain format is untou
   expect((await api.post('/api/csv-formats/grind-words', { data: { formatId: plain.id, spelling: 'x', grind: 'X' } })).status()).toBe(409);
 });
 
+test('review cases: an uncertain name word and labelled grinds stay open until answered', async ({ page }) => {
+  const api = page.request;
+  expect((await api.post('/api/auth/login', { data: TEST_USER })).ok()).toBe(true);
+  const house = await (await api.post('/api/groups', { data: { label: 'House', batch_type: 'standard', type: 'blend', roast_loss_pct: 15 } })).json();
+  await api.post('/api/products', { data: { name: 'House', group_id: house.id, lbs: 0.75, packaging_mode: 'untracked' } });
+  const format = await (await api.post('/api/csv-formats', { data: { name: 'Shop', config: {
+    productNameColumn: 'Lineitem name', quantityColumn: 'Qty',
+    grind: { fromName: true, column: 'Variant', words: STARTER_GRINDS, notGrinds: [] }
+  } } })).json();
+  const run = (csvText: string, confirm = false) =>
+    api.post('/api/orders/import', { data: { csvText, productionDate: DAY, formatId: format.id, ...(confirm ? { confirm } : {}) } });
+
+  // Decaf is not taken off the name just because the column says Drip.
+  const decaf = 'Lineitem name,Qty,Variant\nHouse - Decaf,1,Drip';
+  let res = await (await run(decaf)).json();
+  expect(res.grindQuestions.map((q: { raw: string; source: string }) => `${q.source}:${q.raw}`)).toEqual(['name:Decaf']);
+  expect(res.matches[0]).toMatchObject({ productName: 'House - Decaf', grind: 'Drip', matchedProduct: null });
+  expect((await run(decaf, true)).status()).toBe(400);
+  await api.post('/api/csv-formats/grind-words', { data: { formatId: format.id, spelling: 'Decaf', notGrind: true } });
+  res = await (await run(decaf)).json();
+  expect(res.grindQuestions).toEqual([]);
+  expect(res.matches[0]).toMatchObject({ productName: 'House - Decaf', grind: 'Drip', matchedProduct: null });
+
+  // A labelled grind beats a roast word, in either order.
+  for (const variant of ['Medium / Grind: Espresso', 'Grind: Espresso / Medium']) {
+    res = await (await run(`Lineitem name,Qty,Variant\nHouse,1,${variant}`)).json();
+    expect(res.matches[0].grind, variant).toBe('Espresso');
+  }
+
+  // An unfamiliar labelled grind is asked about next to other attributes, and blocks the import.
+  for (const variant of ['Gift / Grind: Turkish', 'Grind: Turkish / Red']) {
+    const csv = `Lineitem name,Qty,Variant\nHouse,1,${variant}`;
+    res = await (await run(csv)).json();
+    expect(res.grindQuestions.map((q: { raw: string }) => q.raw), variant).toEqual(['Turkish']);
+    const blocked = await run(csv, true);
+    expect(blocked.status(), variant).toBe(400);
+    expect((await blocked.json()).error).toContain('grind questions');
+  }
+  expect(await (await api.get(`/api/orders?date=${DAY}`)).json()).toEqual([]);
+});
+
 test('grind settings are edited on the CSV format', async ({ page }) => {
   const api = page.request;
   const format = await setup(api);
