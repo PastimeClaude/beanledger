@@ -4,6 +4,8 @@ import type { BatchOverride, Order, Product, RoastGroup } from '$lib/types';
 import { effectiveLeftovers } from './leftovers';
 import { componentLeftovers, leftoverKey } from '$lib/blends';
 import { newId } from './ids';
+import { effectiveShelf } from './shelf';
+import { applyShelf, shelfMap } from '$lib/shelf';
 
 /**
  * Record what a completed roast day looked like, computed from the database
@@ -16,9 +18,11 @@ export async function writeCompletionSnapshot(
   productionDate: string,
   /** Leftovers confirmed on the finish dialog. These win for every row they
    *  name; rows the dialog didn't show keep the rules below. */
-  closing?: Record<string, number>
+  closing?: Record<string, number>,
+  /** Bagged overage confirmed on the finish dialog, keyed by shelfKey. */
+  bagged?: Record<string, number>
 ): Promise<Record<string, number>> {
-  const [groups, products, orders, overrides, leftovers, extraRows] = await Promise.all([
+  const [groups, products, orders, overrides, leftovers, extraRows, shelfItems] = await Promise.all([
     client.query<RoastGroup>('SELECT * FROM roast_groups WHERE tenant_id = $1', [tenantId]),
     client.query<Product>('SELECT * FROM products WHERE tenant_id = $1', [tenantId]),
     client.query<Order>(
@@ -33,8 +37,11 @@ export async function writeCompletionSnapshot(
     client.query<{ group_id: string; component_id: string; extra: number }>(
       'SELECT group_id, component_id, extra FROM extra_batches WHERE tenant_id = $1 AND production_date = $2',
       [tenantId, productionDate]
-    )
+    ),
+    effectiveShelf(client, tenantId, productionDate)
   ]);
+  // Shelf bags from the day before fill orders first, so they aren't roasted.
+  const shelf = applyShelf(orders.rows, shelfMap(shelfItems));
 
   const overrideMap = batchSizeMap(overrides.rows);
   const leftoverIn: Record<string, number> = {};
@@ -52,7 +59,7 @@ export async function writeCompletionSnapshot(
   const finalLeftovers: Record<string, number> = {};
   for (const group of groups.rows) {
     const calc = calcGroup(
-      group, orders.rows, products.rows, leftoverIn[group.id] ?? 0, overrideMap,
+      group, shelf.orders, products.rows, leftoverIn[group.id] ?? 0, overrideMap,
       componentLeftovers(group.id, leftoverIn),
       Object.fromEntries(extraRows.rows.filter((x) => x.group_id === group.id).map((x) => [x.component_id || group.id, x.extra]))
     );
@@ -84,6 +91,9 @@ export async function writeCompletionSnapshot(
       })
       .filter(Boolean),
     leftovers: finalLeftovers,
+    // Bags filled today for the next roast day, and shelf bags used today.
+    bagged: bagged ?? {},
+    shelfUsed: shelf.used,
     groups: groups.rows,
     products: products.rows,
     batchOverrides: overrideMap,

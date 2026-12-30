@@ -5,15 +5,17 @@
   import { quantityWord } from '$lib/bundles';
   import { buildPickList, roastGroupOrder } from '$lib/pick-list';
 
-  let { orders, products, groups, productionDate, units, batchesNeeded, onClose }: {
+  let { orders, products, groups, productionDate, units, batchesNeeded, shelf = {}, onClose }: {
     orders:Order[]; products:Product[]; groups:RoastGroup[]; productionDate:string;
+    /** Bags on the shelf, by shelfKey */
+    shelf?:Record<string,number>;
     units:'lbs'|'kg'; batchesNeeded:Array<RoastGroup & {calc:GroupCalc}>; onClose:()=>void;
   } = $props();
   // Only a date-shaped value enters the print stylesheet. Never interpolate raw URL text.
   const printDate = $derived(/^\d{4}-\d{2}-\d{2}$/.test(productionDate) ? productionDate : 'Unknown');
   let showBundlePacking = $state(true);
   let pickSort = $state<'size'|'product'>('size');
-  const list = $derived(buildPickList(orders,products,groups));
+  const list = $derived(buildPickList(orders,products,groups,shelf));
   const batches = $derived([...batchesNeeded].sort(roastGroupOrder));
   /** "3 × 20 lb", with roast-ahead batches called out: "3 × 14.7 lb + 1 × 20 lb extra". */
   function batchText(planned:number, size:number, extra:number, extraSize:number): string {
@@ -117,13 +119,13 @@
               <div class="group-section" data-group={group.label}>
                 <h5 class="group-heading"><span>{group.label}</span><span>{formatWeight(group.totalLbs,units)}</span></h5>
                 {#each [...group.items].sort((a,b)=>(pickSort==='size' ? b.lbs-a.lbs || a.name.localeCompare(b.name) : a.name.localeCompare(b.name)) || grindOrder(a.grind,b.grind)) as item}
-                  <div class="pick-item"><span class="checkbox" aria-hidden="true"></span><span class="item-name">{item.name}<span class="item-grind" class:ground={!!item.grind}>{item.grind ?? 'Whole Bean'}</span></span><strong class="item-qty">×{item.qty}</strong><span class="item-weight">{formatWeight(item.totalLbs,units)}</span></div>
+                  <div class="pick-item"><span class="checkbox" aria-hidden="true"></span><span class="item-name">{item.name}<span class="item-grind" class:ground={!!item.grind}>{item.grind ?? 'Whole Bean'}</span>{#if item.fromShelf}<span class="item-shelf">Pull {item.fromShelf} from shelf</span>{/if}</span><strong class="item-qty">×{item.qty}{#if item.fromShelf}<small class="item-ordered">{item.ordered} ordered</small>{/if}</strong><span class="item-weight">{formatWeight(item.totalLbs,units)}</span></div>
                 {/each}
               </div>
             {/each}
           {/if}
         {/each}
-        <footer class="footer-summary"><span>Total ordered · {list.totalQty} units across {list.productCount} products</span><strong>{formatWeight(list.totalLbs,units)}</strong></footer>
+        <footer class="footer-summary"><span>{list.totalFromShelf ? 'To bag' : 'Total ordered'} · {list.totalQty} units across {list.productCount} products{#if list.totalFromShelf} · {list.totalFromShelf} from shelf{/if}</span><strong>{formatWeight(list.totalLbs,units)}</strong></footer>
       </section>
 
       {#if showBundlePacking && list.bundles.length}
@@ -184,6 +186,8 @@
   .group-heading {font-size:12px;text-transform:uppercase;letter-spacing:.08em;border-bottom:2px solid var(--text);padding-bottom:6px;margin:0;}
   .group-section > .group-heading {font-size:13px;font-weight:800;border-top:2px solid var(--text);border-bottom:1px solid var(--border);padding:8px 0 6px;}
   .group-section > .pick-item {padding-left:10px;border-left:1px solid var(--border);margin-left:2px;}
+  .item-shelf {display:block;font-size:11px;font-weight:700;color:var(--ok-text);}
+  .item-ordered {display:block;font-size:10px;font-weight:400;color:var(--text-muted);text-align:right;}
   .item-grind {display:block;font-size:11px;color:var(--text-muted);} .item-grind.ground {color:var(--text);font-weight:700;}
   .pick-item,.bundle-item {display:flex;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid var(--border);font-size:12px;break-inside:avoid;}
   .item-name {flex:1;min-width:0;overflow-wrap:anywhere;} .item-qty {min-width:30px;text-align:right;white-space:nowrap;} .item-weight {min-width:75px;text-align:right;color:var(--text-muted);white-space:nowrap;}

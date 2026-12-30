@@ -5,6 +5,7 @@
   import { batchSizeMap, calcGroup, type BatchSize, formatPackageSize, formatWeight, parseWeight, toUnits, unitLabel } from '$lib/calc';
   import { units } from '$lib/stores/units';
   import { componentLeftovers, leftoverKey, splitLeftoverKey } from '$lib/blends';
+  import { applyShelf, shelfMap, type ShelfItem } from '$lib/shelf';
   import CsvImport from './CsvImport.svelte';
   import ImportHistory from './ImportHistory.svelte';
   import PickList from './PickList.svelte';
@@ -25,6 +26,8 @@
   let products = $state<Product[]>([]);
   let orders = $state<Order[]>([]);
   let leftovers = $state<Record<string, number>>({});
+  // Bags bagged at the end of the last roast day. They fill matching orders first.
+  let shelf = $state<Record<string, number>>({});
   let batchOverrides = $state<Record<string, BatchSize>>({});
   let selectedProductId = $state('');
   let qty = $state(1);
@@ -55,12 +58,13 @@
   });
 
   async function loadData() {
-    const [groupsRes, productsRes, ordersRes, leftoversRes, extrasRes] = await Promise.all([
+    const [groupsRes, productsRes, ordersRes, leftoversRes, extrasRes, shelfRes] = await Promise.all([
       fetch('/api/groups'),
       fetch('/api/products'),
       fetch(`/api/orders?date=${productionDate}`),
       fetch(`/api/leftovers?date=${productionDate}`),
-      fetch(`/api/extra-batches?date=${productionDate}`)
+      fetch(`/api/extra-batches?date=${productionDate}`),
+      fetch(`/api/shelf?date=${productionDate}`)
     ]);
 
     groups = await groupsRes.json();
@@ -74,6 +78,9 @@
     } else {
       leftovers = {};
     }
+
+    const shelfData: ShelfItem[] = shelfRes.ok ? await shelfRes.json() : [];
+    shelf = Array.isArray(shelfData) ? shelfMap(shelfData) : {};
 
     const extrasData = extrasRes.ok ? await extrasRes.json() : [];
     extras = Array.isArray(extrasData)
@@ -124,7 +131,7 @@
     showLeftoverConfirm = true;
   }
 
-  async function confirmFinishRoastDay(closing: Record<string, number>) {
+  async function confirmFinishRoastDay(closing: Record<string, number>, bagged: Record<string, number> = {}) {
     showLeftoverConfirm = false;
 
     try {
@@ -134,7 +141,7 @@
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         // The leftovers confirmed on the finish dialog, keyed as leftoverKey.
-        body: JSON.stringify({ status: 'completed', leftovers: closing })
+        body: JSON.stringify({ status: 'completed', leftovers: closing, bagged })
       });
 
       if (res.ok) {
@@ -159,12 +166,23 @@
     products.filter((p) => p.active && groups.some((g) => g.id === p.group_id && g.active))
   );
 
+  // Shelf bags fill orders first, so only the rest is roasted.
+  const shelfFill = $derived(applyShelf(orders, shelf));
+  const shelfLbsByGroup = $derived.by(() => {
+    const out: Record<string, number> = {};
+    for (const [key, qty] of Object.entries(shelfFill.used)) {
+      const product = products.find((p) => p.id === key.slice(0, key.indexOf('|')));
+      if (product) out[product.group_id] = (out[product.group_id] ?? 0) + qty * Number(product.lbs);
+    }
+    return out;
+  });
+
   // Archived groups never appear in roast requirements, whatever their
   // leftover or orders.
   const plan = $derived(
     groups.filter((g) => g.active).map((g) => ({
       ...g,
-      calc: calcGroup(g, orders, products, leftovers[g.id] ?? 0, batchOverrides, componentLeftovers(g.id, leftovers), extrasFor(g.id))
+      calc: calcGroup(g, shelfFill.orders, products, leftovers[g.id] ?? 0, batchOverrides, componentLeftovers(g.id, leftovers), extrasFor(g.id))
     })).sort((a, b) => {
       switch (sortBy) {
         case 'type':
@@ -417,7 +435,7 @@
                 </button>
               {:else}{group.label}<small>No orders</small>{/if}
             </th>
-            <td role="cell"><span class="mobile-label" aria-hidden="true">Total</span>{formatWeight(calc.totalLbs, $units)}</td>
+            <td role="cell"><span class="mobile-label" aria-hidden="true">Total</span>{formatWeight(calc.totalLbs, $units)}{#if shelfLbsByGroup[group.id]}<small class="shelf-note">−{formatWeight(shelfLbsByGroup[group.id], $units)} from shelf</small>{/if}</td>
             <td role="cell"><span class="mobile-label" aria-hidden="true">Leftover</span><input aria-label="{group.label} leftover ({unitLabel($units)})" type="number" step="0.01" class="leftover-input"
               value={toUnits(leftovers[group.id] ?? 0, $units).toFixed(2)}
               onchange={(e) => { const lbs = parseWeight(e.currentTarget.value, $units); updateLeftover(group.id, isFinite(lbs) ? lbs : 0); }}
@@ -474,6 +492,7 @@
     {products}
     {groups}
     {productionDate}
+    {shelf}
     units={$units}
     batchesNeeded={roastNeeded}
     onClose={() => { showPickList = false; loadData(); }}
@@ -514,6 +533,9 @@
 {#if showLeftoverConfirm}
   <LeftoverConfirmModal
     groups={plan}
+    {orders}
+    products={activeProducts}
+    allGroups={groups.filter((g) => g.active)}
     units={$units}
     onConfirm={confirmFinishRoastDay}
     onCancel={() => (showLeftoverConfirm = false)}
@@ -882,6 +904,7 @@
   .stepper button:disabled { opacity: .4; }
   .stepper output { min-width: 44px; text-align: center; font-weight: 700; }
   .extra-note { display: block; font-size: 11px; font-weight: 400; color: var(--text-muted); margin-top: 4px; }
+  .shelf-note { display: block; font-size: 11px; font-weight: 400; color: var(--ok-text); margin-top: 4px; }
   .extra-note.on, .has-extra, .has-extra small { color: var(--flag); }
   .extra-row { background: color-mix(in srgb, var(--flag) 7%, transparent); }
   .extra-error { color: var(--danger); margin: 0 0 8px; }

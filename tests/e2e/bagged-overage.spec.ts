@@ -1,0 +1,111 @@
+import { Client } from 'pg';
+import { test, expect, TEST_DATABASE_URL, TEST_USER } from './fixtures';
+import type { APIRequestContext, Page } from '@playwright/test';
+
+const DAY = '2026-12-28';
+const NEXT = '2026-12-29';
+const AFTER = '2026-12-30';
+
+async function setup(api: APIRequestContext) {
+  expect((await api.post('/api/auth/login', { data: TEST_USER })).ok()).toBe(true);
+  await api.post('/api/batch-overrides', { data: { batch_type: 'standard', weight_lbs: 20 } });
+  const group = await (await api.post('/api/groups', { data: { label: 'Sure Thing', batch_type: 'standard', type: 'blend', roast_loss_pct: 15 } })).json();
+  const product = (name: string, lbs: number) =>
+    api.post('/api/products', { data: { name, group_id: group.id, lbs, packaging_mode: 'untracked' } }).then(r => r.json());
+  const twelve = await product('Sure Thing - 12oz', 0.75);
+  const twoLb = await product('Sure Thing - 2lb', 2);
+  await api.post('/api/orders', { data: { product_id: twelve.id, qty: 4, production_date: DAY } });
+  await api.post('/api/production-days', { data: { production_date: DAY, status: 'active' } });
+  return { group, twelve, twoLb };
+}
+
+/** Manual orders are Whole Bean; set a grind the way an import would. */
+async function order(api: APIRequestContext, productId: string, qty: number, date: string, grind: string | null = null) {
+  const created = await (await api.post('/api/orders', { data: { product_id: productId, qty, production_date: date } })).json();
+  if (grind) {
+    const db = new Client({ connectionString: TEST_DATABASE_URL });
+    await db.connect();
+    await db.query('UPDATE orders SET grind = $1 WHERE id = $2', [grind, created.id]);
+    await db.end();
+  }
+}
+
+async function openPlan(page: Page, date: string) {
+  await page.goto(`/planner?date=${date}`);
+  await page.waitForLoadState('networkidle');
+  return page.getByRole('region', { name: 'Roast plan' });
+}
+
+test('bagged overage fills the next roast day by product and grind, for that day only', async ({ page }) => {
+  const api = page.request;
+  const { twelve, twoLb } = await setup(api);
+  await openPlan(page, DAY);
+
+  await page.getByRole('button', { name: /Finish Roast Day/ }).click();
+  const modal = page.locator('.modal');
+  await modal.getByRole('tab', { name: /Bagged/ }).click();
+  await expect(modal.getByRole('tab', { name: /Bagged/ })).toContainText('0 bags');
+  // Today's group starts closed. Open it, then the product's grinds.
+  await modal.getByRole('button', { name: /Sure Thing/ }).first().click();
+  const more = (label: string) => modal.getByRole('button', { name: `One more ${label}` });
+  await more('Sure Thing - 12oz Whole Bean').click();
+  await more('Sure Thing - 12oz Whole Bean').click();
+  await modal.getByRole('button', { name: /Grinds/ }).click();
+  await modal.getByLabel('Add a grind for Sure Thing - 12oz').selectOption('Espresso');
+  await more('Sure Thing - 12oz Espresso').click();
+  // A product not on today's orders can be added by search.
+  await modal.getByLabel('Add another product').fill('2lb');
+  await modal.getByRole('button', { name: 'Sure Thing - 2lb' }).click();
+  await modal.getByLabel('Bags of Sure Thing - 2lb Whole Bean').fill('1');
+  await modal.getByLabel('Bags of Sure Thing - 2lb Whole Bean').blur();
+  await expect(modal.getByRole('tab', { name: /Bagged/ })).toContainText('4 bags');
+  await expect(modal.getByRole('button', { name: /Sure Thing/ }).first()).toContainText('4 bags');
+  await modal.getByRole('button', { name: /Finish Roast Day/ }).click();
+  await expect.poll(async () => (await (await api.get(`/api/packaging?date=${DAY}`)).json()).day_status).toBe('completed');
+
+  const shelf = await (await api.get(`/api/shelf?date=${NEXT}`)).json();
+  expect(shelf.map((s: { product_id: string; grind: string | null; qty: number }) => `${s.product_id === twelve.id ? '12oz' : '2lb'}|${s.grind ?? 'WB'}|${s.qty}`).sort())
+    .toEqual(['12oz|Espresso|1', '12oz|WB|2', '2lb|WB|1']);
+
+  // Next day: 6 Whole Bean and 2 Espresso 12oz. No 2lb orders, so that bag goes unused.
+  await order(api, twelve.id, 6, NEXT);
+  await order(api, twelve.id, 2, NEXT, 'Espresso');
+  await api.post('/api/production-days', { data: { production_date: NEXT, status: 'active' } });
+  const plan = await openPlan(page, NEXT);
+  const row = plan.getByRole('row').filter({ has: page.getByRole('rowheader', { name: /Sure Thing/ }) });
+  // 8 bags ordered (6.00 lb), 3 from the shelf (2.25 lb): 3.75 lb to roast.
+  await expect(row).toContainText('3.75 lb');
+  await expect(row).toContainText('−2.25 lb from shelf');
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.getByRole('button', { name: /Pick List/ }).click();
+  const items = page.locator('.group-section .pick-item');
+  await expect(items).toHaveCount(2);
+  await expect(items.nth(0)).toContainText('Whole Bean');
+  await expect(items.nth(0)).toContainText('Pull 2 from shelf');
+  await expect(items.nth(0)).toContainText('×4');
+  await expect(items.nth(0)).toContainText('6 ordered');
+  await expect(items.nth(1)).toContainText('Espresso');
+  await expect(items.nth(1)).toContainText('Pull 1 from shelf');
+  await expect(items.nth(1)).toContainText('×1');
+  await expect(page.locator('.footer-summary')).toContainText('To bag · 5 units');
+  await expect(page.locator('.footer-summary')).toContainText('3 from shelf');
+
+  // Finishing the next day without counting bags clears the shelf.
+  expect((await api.patch(`/api/production-days/${NEXT}`, { data: { status: 'completed' } })).ok()).toBe(true);
+  expect(await (await api.get(`/api/shelf?date=${AFTER}`)).json()).toEqual([]);
+});
+
+test('bagged counts must name your products and be whole bags', async ({ page }) => {
+  const api = page.request;
+  const { twelve } = await setup(api);
+  const bad = await api.patch(`/api/production-days/${DAY}`, { data: { status: 'completed', bagged: { 'prod_nope|': 2 } } });
+  expect(bad.status()).toBe(400);
+  expect((await bad.json()).error).toContain('not in your catalog');
+  const half = await api.patch(`/api/production-days/${DAY}`, { data: { status: 'completed', bagged: { [`${twelve.id}|`]: 1.5 } } });
+  expect(half.status()).toBe(400);
+  // Neither attempt finished the day.
+  expect((await (await api.get(`/api/packaging?date=${DAY}`)).json()).day_status).toBe('active');
+  expect((await api.patch(`/api/production-days/${DAY}`, { data: { status: 'completed', bagged: { [`${twelve.id}|`]: 3 } } })).ok()).toBe(true);
+  expect(await (await api.get(`/api/shelf?date=${NEXT}`)).json()).toEqual([{ product_id: twelve.id, grind: null, qty: 3 }]);
+});

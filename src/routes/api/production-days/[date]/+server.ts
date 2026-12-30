@@ -4,6 +4,7 @@ import { query, withTransaction } from '$lib/db';
 import { commitPackagingUsage, lockProductionDay, reversePackagingUsage } from '$lib/server/packaging';
 import { writeCompletionSnapshot } from '$lib/server/snapshot';
 import { handle, readBody, requireEnum, paramDate, ValidationError } from '$lib/server/validate';
+import { readBagged, splitShelfKey } from '$lib/shelf';
 
 const STATUSES = ['active', 'scheduled', 'completed'] as const;
 
@@ -22,14 +23,22 @@ export const PATCH: RequestHandler = async ({ request, params, locals }) => {
     const body = await readBody(request);
     const status = requireEnum(body, 'status', STATUSES);
     const closing = readClosingLeftovers(body.leftovers);
+    let bagged: Record<string, number> | undefined;
+    try { bagged = readBagged(body.bagged); }
+    catch (err) { throw new ValidationError(err instanceof Error ? err.message : 'bagged is not valid.'); }
 
     const result = await withTransaction(async (client) => {
       const day = await lockProductionDay(client, tenantId, date);
       if (!day) return { kind: 'not-found' as const };
 
       if (day.status !== 'completed' && status === 'completed') {
+        if (bagged && Object.keys(bagged).length) {
+          const ids = [...new Set(Object.keys(bagged).map(k => splitShelfKey(k).productId))];
+          const found = await client.query('SELECT id FROM products WHERE tenant_id = $1 AND id = ANY($2)', [tenantId, ids]);
+          if (found.rows.length !== ids.length) return { kind: 'bad-product' as const };
+        }
         await commitPackagingUsage(client, tenantId, date);
-        await writeCompletionSnapshot(client, tenantId, date, closing);
+        await writeCompletionSnapshot(client, tenantId, date, closing, bagged);
       } else if (day.status === 'completed' && status !== 'completed') {
         await reversePackagingUsage(client, tenantId, date);
       }
@@ -58,6 +67,7 @@ export const PATCH: RequestHandler = async ({ request, params, locals }) => {
     });
 
     if (result.kind === 'not-found') return json({ error: 'Roast day not found' }, { status: 404 });
+    if (result.kind === 'bad-product') return json({ error: 'A bagged line names a product that is not in your catalog.' }, { status: 400 });
     if (result.kind === 'active-conflict') {
       return json({ error: 'Already have an active roast day', activeDay: result.activeDay }, { status: 409 });
     }
