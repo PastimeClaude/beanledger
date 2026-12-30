@@ -81,7 +81,8 @@ test('bagged overage fills the next roast day by product and grind, for that day
   await page.getByRole('button', { name: /Pick List/ }).click();
   const items = page.locator('.group-section .pick-item');
   await expect(items).toHaveCount(2);
-  await expect(items.nth(0)).toContainText('Whole Bean');
+  // Whole Bean lines carry no grind label.
+  await expect(items.nth(0).locator('.item-grind')).toHaveCount(0);
   await expect(items.nth(0)).toContainText('Pull 2 from shelf');
   await expect(items.nth(0)).toContainText('×4');
   await expect(items.nth(0)).toContainText('6 ordered');
