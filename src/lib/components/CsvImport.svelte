@@ -430,19 +430,20 @@
 
   let activeReader: FileReader | undefined;
   function loadFile(file: File) {
-    activeReader?.abort();
-    preview = null;
-    filename = '';
-    csvText = '';
-    if (file.size > MAX_CSV_BYTES) {
-      error = SIZE_ERROR;
-      return;
-    }
+    // Check the replacement before touching what's loaded, so a wrong or
+    // oversized file leaves the current CSV, filename and preview in place.
     if (!file.name.toLowerCase().endsWith('.csv') && file.type !== 'text/csv') {
       error = 'Please drop a CSV file';
       return;
     }
-
+    if (file.size > MAX_CSV_BYTES) {
+      error = SIZE_ERROR;
+      return;
+    }
+    activeReader?.abort();
+    preview = null;
+    filename = '';
+    csvText = '';
     error = '';
     filename = file.name;
     const reader = activeReader = new FileReader();

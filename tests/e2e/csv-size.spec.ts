@@ -43,3 +43,25 @@ test('show an actionable error for files, paste and proxy 413 responses', async 
   await preview.click();
   await expect(error).toBeVisible();
 });
+
+test('a rejected replacement file leaves the loaded CSV and filename in place', async ({ page }) => {
+  await page.request.post('/api/auth/login', { data: TEST_USER });
+  await page.request.post('/api/production-days', { data: { production_date: productionDate } });
+  await page.goto('/planner?date=' + productionDate);
+  await page.waitForLoadState('networkidle');
+  const csv = page.locator('.csv-import');
+  const input = csv.locator('input[type=file]');
+  const original = 'Item - Name,Item - Qty\nHouse,2\n';
+  await input.setInputFiles({ name: 'orders.csv', mimeType: 'text/csv', buffer: Buffer.from(original) });
+  await expect(csv.locator('textarea')).toHaveValue(original);
+  await expect(csv.getByText('orders.csv')).toBeVisible();
+  for (const [file, message] of [
+    [{ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('hello') }, 'Please drop a CSV file'],
+    [{ name: 'large.csv', mimeType: 'text/csv', buffer: Buffer.alloc(MAX_CSV_BYTES + 1) }, SIZE_ERROR]
+  ] as const) {
+    await input.setInputFiles(file);
+    await expect(csv.getByText(message)).toBeVisible();
+    await expect(csv.locator('textarea')).toHaveValue(original);
+    await expect(csv.getByText('orders.csv')).toBeVisible();
+  }
+});
