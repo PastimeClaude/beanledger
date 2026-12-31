@@ -3,7 +3,7 @@ import type { RequestHandler } from './$types';
 import { query, withTransaction } from '$lib/db';
 import { commitPackagingUsage, lockProductionDay, reversePackagingUsage } from '$lib/server/packaging';
 import { writeCompletionSnapshot } from '$lib/server/snapshot';
-import { handle, readBody, requireEnum, paramDate, ValidationError } from '$lib/server/validate';
+import { handle, readBody, requireEnum, requireDate, paramDate, ValidationError } from '$lib/server/validate';
 
 const STATUSES = ['active', 'scheduled', 'completed'] as const;
 
@@ -21,11 +21,26 @@ export const PATCH: RequestHandler = async ({ request, params, locals }) => {
     const date = paramDate(params.date, 'date');
     const body = await readBody(request);
     const status = requireEnum(body, 'status', STATUSES);
+    const next = body.next_date === undefined ? null : requireDate(body, 'next_date');
+    if (next && status !== 'completed') throw new ValidationError('Only a completed day can start another day.');
     const closing = readClosingLeftovers(body.leftovers);
 
     const result = await withTransaction(async (client) => {
       const day = await lockProductionDay(client, tenantId, date);
       if (!day) return { kind: 'not-found' as const };
+
+      // Reserve the destination before touching packaging. The unique date
+      // constraint also arbitrates concurrent creates. Any later failure rolls
+      // back this reservation along with the completion.
+      if (next) {
+        if (day.status !== 'active') return { kind: 'changed' as const };
+        const reserved = await client.query(
+          `INSERT INTO production_days (tenant_id, production_date, status)
+           VALUES ($1, $2, 'scheduled') ON CONFLICT DO NOTHING RETURNING production_date`,
+          [tenantId, next]
+        );
+        if (!reserved.rowCount) return { kind: 'occupied' as const };
+      }
 
       if (day.status !== 'completed' && status === 'completed') {
         await commitPackagingUsage(client, tenantId, date);
@@ -43,6 +58,9 @@ export const PATCH: RequestHandler = async ({ request, params, locals }) => {
           [status, date, tenantId]
         );
       }
+      if (next) {
+        await client.query("UPDATE production_days SET status = 'active' WHERE tenant_id = $1 AND production_date = $2", [tenantId, next]);
+      }
       return { kind: 'success' as const };
     }).catch(async (err: unknown) => {
       const pgError = err as { code?: string; constraint?: string };
@@ -57,6 +75,8 @@ export const PATCH: RequestHandler = async ({ request, params, locals }) => {
       throw err;
     });
 
+    if (result.kind === 'occupied') return json({ error: 'That date already has a roast day. Choose another date.' }, { status: 409 });
+    if (result.kind === 'changed') return json({ error: 'The active roast day changed. Review the current day and try again.' }, { status: 409 });
     if (result.kind === 'not-found') return json({ error: 'Roast day not found' }, { status: 404 });
     if (result.kind === 'active-conflict') {
       return json({ error: 'Already have an active roast day', activeDay: result.activeDay }, { status: 409 });
