@@ -3,10 +3,13 @@
 
   let {
     productionDate,
-    onDelete
+    onDelete,
+    locked = false
   }: {
     productionDate: string;
     onDelete: () => void;
+    /** A finished day keeps its imports until it's reopened */
+    locked?: boolean;
   } = $props();
 
   interface Import {
@@ -103,14 +106,16 @@
               {formatDate(imp.imported_at)} • {imp.order_count} order{imp.order_count !== 1 ? 's' : ''}
             </div>
           </div>
-          <button
-            type="button"
-            class="delete-button"
-            onclick={() => handleDelete(imp.id, imp.filename)}
-            disabled={loading}
-          >
-            Delete
-          </button>
+          {#if !locked}
+            <button
+              type="button"
+              class="delete-button"
+              onclick={() => handleDelete(imp.id, imp.filename)}
+              disabled={loading}
+            >
+              Delete
+            </button>
+          {/if}
         </div>
       {/each}
     </div>

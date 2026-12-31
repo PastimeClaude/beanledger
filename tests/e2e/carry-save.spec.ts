@@ -31,3 +31,51 @@ test('group and component edits must save before completing',async ({page})=>{
     await expect(input).toHaveValue('3.00');
   }
 });
+
+async function houseDay(page: import('@playwright/test').Page, date: string) {
+  const api = page.request;
+  await api.post('/api/auth/login', { data: TEST_USER });
+  await api.post('/api/production-days', { data: { production_date: date } });
+  const group = await (await api.post('/api/groups', { data: { label: 'House', type: 'single_origin', batch_type: 'standard', roast_loss_pct: 15 } })).json();
+  await api.post('/api/leftovers', { data: { group_id: group.id, lbs: 3, date } });
+  await page.goto('/planner?date=' + date);
+  await page.waitForLoadState('networkidle');
+  return { group, input: page.getByLabel('House leftover (lb)', { exact: true }), finish: page.locator('.finish-button') };
+}
+
+test('a failed carryover edit can be discarded, which puts back the saved amount', async ({ page }) => {
+  const { input, finish } = await houseDay(page, '2026-10-11');
+  await expect(input).toHaveValue('3.00');
+  await page.route('**/api/leftovers', route => route.fulfill({ status: 503, json: { error: 'Offline' } }), { times: 1 });
+  await input.fill('7'); await input.blur();
+  const discard = page.getByRole('button', { name: 'Discard', exact: true });
+  await expect(discard).toBeVisible();
+  await expect(finish).toBeDisabled();
+  await discard.click();
+  await expect(input).toHaveValue('3.00');
+  await expect(discard).toHaveCount(0);
+  await expect(finish).toBeEnabled();
+  await page.reload();
+  await expect(input).toHaveValue('3.00');
+});
+
+test('a save that lands after another session finished the day is dropped and the day locks', async ({ page }) => {
+  const date = '2026-10-12';
+  const { group, input } = await houseDay(page, date);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => (release = resolve));
+  await page.route('**/api/leftovers', async route => { await gate; await route.continue(); }, { times: 1 });
+  await input.fill('9'); await input.blur();
+  await expect(page.getByRole('status').filter({ hasText: 'Saving' })).toBeVisible();
+  // Another session finishes the day while the save is in flight.
+  expect((await page.request.patch('/api/production-days/' + date, { data: { status: 'completed' } })).ok()).toBe(true);
+  release();
+  await expect(page.getByRole('alert').filter({ hasText: 'finished' })).toBeVisible();
+  await expect(input).toHaveValue('3.00');
+  await expect(input).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0);
+  await expect(page.locator('.locked-flag')).toBeVisible();
+  // The server never took the 9.
+  const opening = await (await page.request.get('/api/leftovers?date=' + date)).json();
+  expect(opening.find((r: { group_id: string }) => r.group_id === group.id).lbs).toBe(3);
+});
