@@ -207,3 +207,78 @@ test('a bulk amount the roaster measured is kept as typed, not reduced by the ba
   expect(((await (await api.get(`/api/leftovers?date=${NEXT}`)).json()) as { lbs: number }[]).map(r => Number(r.lbs))).toEqual([12]);
   expect(await (await api.get(`/api/shelf?date=${NEXT}`)).json()).toEqual([{ product_id: twelve.id, grind: null, qty: 2 }]);
 });
+
+test('finishing through the API takes sealed bags off the bulk carryover too', async ({ page }) => {
+  const api = page.request;
+  const { twelve } = await fourOnShelf(api);
+  // 17 lb roasted, 3 lb ordered: 14 lb left, 3 lb of it sealed in four bags.
+  expect(((await (await api.get(`/api/leftovers?date=${NEXT}`)).json()) as { lbs: number }[]).map(r => Number(r.lbs))).toEqual([11]);
+  expect(await (await api.get(`/api/shelf?date=${NEXT}`)).json()).toEqual([{ product_id: twelve.id, grind: null, qty: 4 }]);
+});
+
+async function postRoastBlend(api: APIRequestContext, a: number, b: number) {
+  expect((await api.post('/api/auth/login', { data: TEST_USER })).ok()).toBe(true);
+  await api.post('/api/batch-overrides', { data: { batch_type: 'standard', weight_lbs: 20 } });
+  const group = await (await api.post('/api/groups', { data: {
+    label: 'House', batch_type: 'standard', roast_loss_pct: 15, type: 'blend', blend_method: 'post', active: true,
+    components: [{ name: 'Alpha', pct: 80 }, { name: 'Bravo', pct: 20 }]
+  } })).json();
+  const [alpha, bravo] = group.components;
+  const bag = await (await api.post('/api/products', { data: { name: 'House - 2lb', group_id: group.id, lbs: 2, packaging_mode: 'untracked' } })).json();
+  await api.post('/api/leftovers', { data: { group_id: group.id, component_id: alpha.id, lbs: a } });
+  await api.post('/api/leftovers', { data: { group_id: group.id, component_id: bravo.id, lbs: b } });
+  await api.post('/api/production-days', { data: { production_date: DAY, status: 'active' } });
+  return { group, alpha, bravo, bag };
+}
+
+async function sealFiveTwoPounds(page: Page) {
+  await openPlan(page, DAY);
+  await page.getByRole('button', { name: /Finish Roast Day/ }).click();
+  const modal = page.locator('.modal');
+  await modal.getByRole('tab', { name: /Bagged/ }).click();
+  await modal.getByLabel('Add another product').fill('House');
+  await modal.getByRole('button', { name: 'House - 2lb' }).click();
+  await modal.getByLabel('Bags of House - 2lb Whole Bean').fill('5');
+  await modal.getByLabel('Bags of House - 2lb Whole Bean').blur();
+  await modal.getByRole('tab', { name: /Bulk/ }).click();
+  return modal;
+}
+
+test('a post-roast blend\'s bags come off each component by recipe', async ({ page }) => {
+  const api = page.request;
+  const { group, alpha, bravo } = await postRoastBlend(api, 14.6, 16.4);
+  const modal = await sealFiveTwoPounds(page);
+  // 10 lb sealed, none blended: 8 lb of Alpha (80%), 2 lb of Bravo (20%).
+  await expect(modal.getByLabel('House: Alpha leftover (lb)')).toHaveValue('6.60');
+  await expect(modal.getByLabel('House: Bravo leftover (lb)')).toHaveValue('14.40');
+  await expect(modal.getByRole('alert')).toHaveCount(0);
+  await modal.getByRole('button', { name: /Finish Roast Day/ }).click();
+  await expect.poll(async () => (await (await api.get(`/api/packaging?date=${DAY}`)).json()).day_status).toBe('completed');
+  const next: { component_id?: string; lbs: number }[] = await (await api.get(`/api/leftovers?date=${NEXT}`)).json();
+  expect(Number(next.find(r => r.component_id === alpha.id)!.lbs)).toBeCloseTo(6.6);
+  expect(Number(next.find(r => r.component_id === bravo.id)!.lbs)).toBeCloseTo(14.4);
+  expect(next.find(r => !r.component_id && r.lbs > 0)).toBeUndefined();
+  void group;
+});
+
+test('a component short for its bags is flagged and needs a confirmation', async ({ page }) => {
+  const api = page.request;
+  await postRoastBlend(api, 5, 16.4);
+  const modal = await sealFiveTwoPounds(page);
+  // Alpha needs 8 lb but has 5.
+  const alert = modal.getByRole('alert');
+  await expect(alert).toContainText('House: Alpha is 3.00 lb short');
+  await expect(modal.getByLabel('House: Alpha leftover (lb)')).toHaveValue('0.00');
+  const finish = modal.getByRole('button', { name: /Finish Roast Day/ });
+  await expect(finish).toBeDisabled();
+  // Confirming the counts allows finishing; so does typing what's really there.
+  await alert.getByLabel('The bag counts are right').check();
+  await expect(finish).toBeEnabled();
+  await alert.getByLabel('The bag counts are right').uncheck();
+  await expect(finish).toBeDisabled();
+  // Typing a measured amount settles it.
+  await modal.getByLabel('House: Alpha leftover (lb)').fill('0.5');
+  await modal.getByLabel('House: Alpha leftover (lb)').blur();
+  await expect(alert).toHaveCount(0);
+  await expect(finish).toBeEnabled();
+});

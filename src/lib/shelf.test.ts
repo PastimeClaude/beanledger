@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { applyShelf, applyShelfByDay, readBagged, shelfKey, shelfMap, splitShelfKey } from './shelf';
+import { leftoverKey } from './blends';
+import { applyShelf, applyShelfByDay, readBagged, sealedDefaults, shelfKey, shelfMap, splitShelfKey } from './shelf';
 
 describe('shelf keys', () => {
   it('round-trips product and grind, with Whole Bean as empty', () => {
@@ -60,5 +61,39 @@ describe('applyShelfByDay', () => {
     const r = applyShelfByDay(orders, { '2026-12-29': { 'p1|': 6 } });
     expect(r.orders).toEqual([orders[0]]);
     expect(r.usedByDay).toEqual({ '2026-12-29': { 'p1|': 4 } });
+  });
+});
+
+describe('sealedDefaults', () => {
+  const products = [{ id: 'p12', group_id: 'g', lbs: 0.75 }, { id: 'p2', group_id: 'blend', lbs: 2 }];
+  it('takes sealed weight off a single coffee', () => {
+    const r = sealedDefaults([{ id: 'g', predictedLeftover: 14, components: [] }], products, { 'p12|': 4 });
+    expect(r.defaults).toEqual({ g: 11 });
+    expect(r.sealedLbs).toEqual({ g: 3 });
+    expect(r.shortages).toEqual([]);
+  });
+  it('uses blended coffee first, then each component by recipe %', () => {
+    const blend = (blended: number) => [{ id: 'blend', predictedLeftover: blended, components: [
+      { id: 'a', pct: 80, predictedLeftover: 14.6 }, { id: 'b', pct: 20, predictedLeftover: 16.4 }] }];
+    // 5 × 2 lb = 10 lb, none blended: 8 lb of A, 2 lb of B.
+    const none = sealedDefaults(blend(0), products, { 'p2|': 5 });
+    expect(none.defaults.blend).toBe(0);
+    expect(none.defaults[leftoverKey('blend','a')]).toBeCloseTo(6.6);
+    expect(none.defaults[leftoverKey('blend','b')]).toBeCloseTo(14.4);
+    expect(none.shortages).toEqual([]);
+    // 4 lb blended covers part; the other 6 lb splits 4.8 / 1.2.
+    const some = sealedDefaults(blend(4), products, { 'p2|': 5 });
+    expect(some.defaults.blend).toBe(0);
+    expect(some.defaults[leftoverKey('blend','a')]).toBeCloseTo(9.8);
+    expect(some.defaults[leftoverKey('blend','b')]).toBeCloseTo(15.2);
+  });
+  it('floors a short coffee at zero and reports it', () => {
+    const r = sealedDefaults([{ id: 'blend', predictedLeftover: 0, components: [
+      { id: 'a', pct: 80, predictedLeftover: 5 }, { id: 'b', pct: 20, predictedLeftover: 16 }] }], products, { 'p2|': 5 });
+    expect(r.defaults[leftoverKey('blend','a')]).toBe(0);
+    expect(r.shortages).toEqual([{ groupId: 'blend', componentId: 'a', shortLbs: expect.closeTo(3) }]);
+    const single = sealedDefaults([{ id: 'g', predictedLeftover: 1, components: [] }], products, { 'p12|': 4 });
+    expect(single.defaults.g).toBe(0);
+    expect(single.shortages).toEqual([{ groupId: 'g', componentId: null, shortLbs: 2 }]);
   });
 });

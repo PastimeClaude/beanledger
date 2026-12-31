@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Order, Product, RoastGroup, CsvFormat } from '$lib/types';
   import { onMount } from 'svelte';
-  import { shelfKey } from '$lib/shelf';
+  import { sealedDefaults, shelfKey } from '$lib/shelf';
   import { STARTER_GRINDS, WHOLE_BEAN } from '$lib/csv/grind';
   import type { GroupCalc } from '$lib/calc';
   import { formatWeight, parseWeight, toUnits, unitLabel } from '$lib/calc';
@@ -93,33 +93,25 @@
     entered = { ...entered, [key]: value };
   }
 
-  // Sealed bags come out of the same roasted coffee as the bulk carryover,
-  // so the weight bagged comes off the predicted bulk. A post-roast blend's
-  // bags come off its blended coffee first, then its components in step with
-  // what each has left. An amount the roaster typed is a measurement and is
-  // never reduced.
-  const sealedLbsByGroup = $derived.by(() => {
-    const out: Record<string, number> = {};
-    for (const [key, qty] of Object.entries(bags)) {
-      const product = productById.get(key.slice(0, key.indexOf('|')));
-      if (product) out[product.group_id] = (out[product.group_id] ?? 0) + qty * Number(product.lbs);
-    }
-    return out;
-  });
-  const defaults = $derived.by(() => {
-    const out: Record<string, number> = {};
-    for (const group of groups) {
-      let sealed = sealedLbsByGroup[group.id] ?? 0;
-      const own = Math.max(0, group.calc.predictedLeftover ?? 0);
-      const fromOwn = Math.min(own, sealed);
-      out[group.id] = own - fromOwn;
-      sealed -= fromOwn;
-      const parts = group.calc.components.map((c) => ({ key: leftoverKey(group.id, c.id), lbs: Math.max(0, c.predictedLeftover ?? 0) }));
-      const pool = parts.reduce((a, p) => a + p.lbs, 0);
-      for (const p of parts) out[p.key] = pool > 0 ? Math.max(0, p.lbs - Math.min(sealed, pool) * (p.lbs / pool)) : p.lbs;
-    }
-    return out;
-  });
+  // Sealed bags come out of the same roasted coffee as the bulk carryover.
+  // sealedDefaults (shared with the snapshot writer) takes their weight off
+  // the prediction: blended coffee first, then post-roast components by
+  // recipe %. Amounts the roaster typed are measurements, kept as typed.
+  const sealed = $derived(sealedDefaults(
+    groups.map((g) => ({ id: g.id, predictedLeftover: g.calc.predictedLeftover ?? 0, components: g.calc.components.map((c) => ({ id: c.id, pct: c.pct, predictedLeftover: c.predictedLeftover ?? 0 })) })),
+    products, bags
+  ));
+  const sealedLbsByGroup = $derived(sealed.sealedLbs);
+  const defaults = $derived(sealed.defaults);
+  // A coffee without enough for its bags needs a look. Typing a measured
+  // amount for it settles that row; otherwise the roaster confirms.
+  const shortages = $derived(sealed.shortages.filter((s) => entered[leftoverKey(s.groupId, s.componentId)] === undefined));
+  let shortConfirmed = $state(false);
+  const shortLabel = (s: { groupId: string; componentId: string | null }) => {
+    const g = groups.find((x) => x.id === s.groupId);
+    const c = s.componentId ? g?.calc.components.find((x) => x.id === s.componentId) : null;
+    return c ? `${g?.label}: ${c.name}` : (g?.label ?? '');
+  };
 
   /** Each row's leftover: what was typed, otherwise the prediction less the sealed bags. */
   function finalLeftovers(): Record<string, number> {
@@ -286,9 +278,18 @@
       </div>
     </div>
 
+    {#if shortages.length}
+      <div class="short-warning" role="alert">
+        <p>The sealed bags need more coffee than the plan says is left:</p>
+        <ul>{#each shortages as s}<li>{shortLabel(s)} is {formatWeight(s.shortLbs, units)} short, so it's set to 0.</li>{/each}</ul>
+        <p>Weigh what's left and type it on the Bulk tab, or confirm the counts.</p>
+        <label><input type="checkbox" bind:checked={shortConfirmed} /> The bag counts are right</label>
+      </div>
+    {/if}
+
     <div class="modal-footer">
       <button class="cancel-button" onclick={onCancel}>Cancel</button>
-      <button class="confirm-button" onclick={() => onConfirm(finalLeftovers(), bags)}>
+      <button class="confirm-button" disabled={shortages.length > 0 && !shortConfirmed} onclick={() => onConfirm(finalLeftovers(), bags)}>
         ✓ Finish Roast Day
       </button>
     </div>
@@ -344,6 +345,9 @@
     color: var(--text);
   }
 
+  .short-warning { margin: 0 20px 8px; padding: 8px 10px; border: 1px solid var(--warning, #8A5A00); font-size: 12px; }
+  .short-warning p { margin: 0 0 4px; } .short-warning ul { margin: 0 0 6px; padding-left: 18px; }
+  .confirm-button:disabled { opacity: .5; cursor: not-allowed; }
   .sealed-note { display: block; font-size: 10px; color: var(--text-muted); }
   .tabs { display: flex; border-bottom: 1px solid var(--border); }
   .tabs button { flex: 1; font-family: var(--font-family); font-size: 12px; padding: 9px; background: none; border: 0; border-bottom: 2px solid transparent; color: var(--text-muted); cursor: pointer; }

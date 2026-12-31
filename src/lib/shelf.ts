@@ -1,4 +1,5 @@
-import type { Order } from './types';
+import type { Order, Product } from './types';
+import { leftoverKey } from './blends';
 
 /**
  * Bagged overage: bags filled and sealed at the end of a roast day. They fill
@@ -85,4 +86,66 @@ export function applyShelfByDay<O extends Pick<Order, 'product_id' | 'qty' | 'gr
     if (Object.keys(used).length) usedByDay[day] = used;
   }
   return { orders: out, usedByDay };
+}
+
+/** What sealedDefaults needs from a group's roast calculation. */
+export interface SealedGroup {
+  id: string;
+  predictedLeftover: number;
+  /** Post-roast blend components, with their recipe % */
+  components: { id: string; pct: number; predictedLeftover: number }[];
+}
+
+export interface SealedShortage {
+  groupId: string;
+  /** null for the group's own (blended or single) coffee */
+  componentId: string | null;
+  /** Roasted lbs the sealed bags needed beyond what was predicted */
+  shortLbs: number;
+}
+
+/**
+ * Default closing carryover once sealed bags are taken out. Bags are filled
+ * from the same roasted coffee, so their weight comes off the prediction:
+ * first the group's own coffee (blended coffee for a post-roast blend), then,
+ * for a post-roast blend, each component by its recipe %. A coffee that
+ * doesn't have enough is floored at zero and reported as a shortage, so the
+ * roaster can check it. Keys are leftoverKey(group, component).
+ *
+ * The finish dialog and the snapshot writer both use this, so the numbers a
+ * roaster sees are the numbers saved. Amounts the roaster measured are not
+ * passed through here; they're kept as typed.
+ */
+export function sealedDefaults(
+  groups: SealedGroup[],
+  products: Pick<Product, 'id' | 'group_id' | 'lbs'>[],
+  bagged: Record<string, number>
+): { defaults: Record<string, number>; sealedLbs: Record<string, number>; shortages: SealedShortage[] } {
+  const byId = new Map(products.map((p) => [p.id, p]));
+  const sealedLbs: Record<string, number> = {};
+  for (const [key, qty] of Object.entries(bagged)) {
+    const product = byId.get(splitShelfKey(key).productId);
+    if (product && qty > 0) sealedLbs[product.group_id] = (sealedLbs[product.group_id] ?? 0) + qty * Number(product.lbs);
+  }
+  const defaults: Record<string, number> = {};
+  const shortages: SealedShortage[] = [];
+  const eps = 1e-6;
+  for (const group of groups) {
+    const own = Math.max(0, group.predictedLeftover ?? 0);
+    const sealed = sealedLbs[group.id] ?? 0;
+    const fromOwn = Math.min(own, sealed);
+    defaults[group.id] = own - fromOwn;
+    let rest = sealed - fromOwn;
+    const totalPct = group.components.reduce((a, c) => a + Math.max(0, c.pct), 0);
+    for (const c of group.components) {
+      const key = leftoverKey(group.id, c.id);
+      const available = Math.max(0, c.predictedLeftover ?? 0);
+      const need = rest > eps && totalPct > 0 ? (rest * Math.max(0, c.pct)) / totalPct : 0;
+      defaults[key] = Math.max(0, available - need);
+      if (need - available > eps) shortages.push({ groupId: group.id, componentId: c.id, shortLbs: need - available });
+    }
+    if (rest > eps && totalPct === 0) shortages.push({ groupId: group.id, componentId: null, shortLbs: rest });
+    rest = 0;
+  }
+  return { defaults, sealedLbs, shortages };
 }

@@ -5,7 +5,7 @@ import { effectiveLeftovers } from './leftovers';
 import { componentLeftovers, leftoverKey } from '$lib/blends';
 import { newId } from './ids';
 import { effectiveShelf } from './shelf';
-import { applyShelf, shelfMap } from '$lib/shelf';
+import { applyShelf, sealedDefaults, shelfMap } from '$lib/shelf';
 
 /**
  * Record what a completed roast day looked like, computed from the database
@@ -56,18 +56,26 @@ export async function writeCompletionSnapshot(
   );
   const manualMap = new Map(manual.rows.map((row) => [leftoverKey(row.group_id, row.component_id), Number(row.lbs)]));
 
-  const finalLeftovers: Record<string, number> = {};
-  for (const group of groups.rows) {
-    const calc = calcGroup(
+  const calcs = groups.rows.map((group) => ({
+    group,
+    calc: calcGroup(
       group, shelf.orders, products.rows, leftoverIn[group.id] ?? 0, overrideMap,
       componentLeftovers(group.id, leftoverIn),
       Object.fromEntries(extraRows.rows.filter((x) => x.group_id === group.id).map((x) => [x.component_id || group.id, x.extra]))
-    );
-    const rows = [
-      { key: group.id, predicted: calc.predictedLeftover },
-      ...calc.components.map((c) => ({ key: leftoverKey(group.id, c.id), predicted: c.predictedLeftover }))
-    ];
-    for (const { key, predicted } of rows) {
+    )
+  }));
+  // Bags sealed today come out of the predicted carryover, the same way the
+  // finish dialog shows it. A confirmed or manually entered amount is a
+  // measurement and is kept as it is.
+  const { defaults } = sealedDefaults(
+    calcs.map(({ group, calc }) => ({ id: group.id, predictedLeftover: calc.predictedLeftover, components: calc.components.map((c) => ({ id: c.id, pct: c.pct, predictedLeftover: c.predictedLeftover })) })),
+    products.rows, bagged ?? {}
+  );
+
+  const finalLeftovers: Record<string, number> = {};
+  for (const { group, calc } of calcs) {
+    const keys = [group.id, ...calc.components.map((c) => leftoverKey(group.id, c.id))];
+    for (const key of keys) {
       const confirmed = closing?.[key];
       if (confirmed !== undefined) {
         finalLeftovers[key] = confirmed;
@@ -76,8 +84,8 @@ export async function writeCompletionSnapshot(
       const entered = manualMap.get(key);
       if (entered !== undefined) {
         finalLeftovers[key] = entered;
-      } else if (predicted > 0) {
-        finalLeftovers[key] = predicted;
+      } else if ((defaults[key] ?? 0) > 0) {
+        finalLeftovers[key] = defaults[key];
       }
     }
   }
