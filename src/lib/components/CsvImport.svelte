@@ -37,6 +37,11 @@
   let nameChanges = $state<NameChange[]>([]);
   type OpenGrindQuestion = GrindQuestion & { key:string; records:number[]; names:string[] };
   let grindQuestions = $state<OpenGrindQuestion[]>([]);
+  function focusQuestion(key?: string | null) {
+    const question = document.getElementById('grind-question-' + encodeURIComponent(key ?? ''));
+    question?.focus();
+    question?.scrollIntoView({ block: 'center' });
+  }
   let answeringGrind = $state('');
   let grindError = $state('');
   let stats = $state({ total: 0, matched: 0, fuzzy: 0, unmatched: 0 });
@@ -723,7 +728,7 @@
               </div>
               {#if match.grindNamePending}
                 <!-- Mapping now would save the full name as an alias and hide the grind question. -->
-                <p class="grind-wait" role="note">Answer the grind question above first. The product to match depends on whether that word is a grind.</p>
+                <p class="grind-wait" role="note"><button type="button" onclick={() => focusQuestion(match.grindQuestion)}>Answer the grind question</button> before mapping. The product to match depends on whether that word is a grind.</p>
               {:else}
 
               {#if skuErrors[match.productName]}<p class="sku-error" role="alert">{skuErrors[match.productName]}</p>{/if}
@@ -929,7 +934,7 @@
         <section class="grind-questions" aria-label="Grind questions">
           <p class="grind-questions-head"><strong>{grindQuestions.length} grind question{grindQuestions.length === 1 ? '' : 's'}</strong> Each answer is saved for this CSV format, so it's only asked once.</p>
           {#each grindQuestions as q (q.key)}
-            <div class="grind-ask" class:unknown={q.kind === 'unknown'} role="group" aria-label={`Grind question: ${q.raw}`}>
+            <div id={'grind-question-' + encodeURIComponent(q.key)} tabindex="-1" class="grind-ask" class:unknown={q.kind === 'unknown'} role="group" aria-label={`Grind question: ${q.raw}`}>
               {#if q.kind === 'fuzzy'}
                 <p><strong>“{q.raw}”</strong> looks like <strong>{q.suggestion}</strong>, but this format hasn't seen that spelling.</p>
               {:else}
