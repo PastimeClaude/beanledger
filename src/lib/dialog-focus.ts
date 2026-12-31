@@ -12,6 +12,9 @@ export function dialogFocus(node: HTMLElement, dismiss: () => void) {
   });
   function keydown(event: KeyboardEvent) {
     if (event.defaultPrevented) return;
+    // An open popover inside the dialog takes Escape first. The browser closes
+    // it and returns focus to its trigger, and the dialog stays open.
+    if (event.key === 'Escape' && node.querySelector(':popover-open')) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
