@@ -28,7 +28,7 @@ export const GET: RequestHandler = async ({ url, locals }) => {
 
     if (date) {
       const result = await query<Order>(
-        'SELECT orders.*, orders.production_date::text AS production_day, (SELECT filename FROM imports i WHERE i.id=orders.import_batch_id AND i.tenant_id=orders.tenant_id) AS import_filename, (SELECT snapshot FROM bundle_import_lines b WHERE b.id=orders.bundle_line_id AND b.tenant_id=orders.tenant_id) AS bundle_snapshot, (SELECT NOT bu.active FROM bundle_import_lines b JOIN bundles bu ON bu.id=b.bundle_id AND bu.tenant_id=b.tenant_id WHERE b.id=orders.bundle_line_id AND b.tenant_id=orders.tenant_id) AS bundle_archived FROM orders WHERE production_date = $1 AND tenant_id = $2 ORDER BY created_at DESC',
+        'SELECT orders.*, orders.production_date::text AS production_date, orders.production_date::text AS production_day, (SELECT filename FROM imports i WHERE i.id=orders.import_batch_id AND i.tenant_id=orders.tenant_id) AS import_filename, (SELECT snapshot FROM bundle_import_lines b WHERE b.id=orders.bundle_line_id AND b.tenant_id=orders.tenant_id) AS bundle_snapshot, (SELECT NOT bu.active FROM bundle_import_lines b JOIN bundles bu ON bu.id=b.bundle_id AND bu.tenant_id=b.tenant_id WHERE b.id=orders.bundle_line_id AND b.tenant_id=orders.tenant_id) AS bundle_archived FROM orders WHERE production_date = $1 AND tenant_id = $2 ORDER BY created_at DESC',
         [paramDate(date, 'date'), locals.tenant!.id]
       );
       return json(result.rows);
@@ -44,7 +44,7 @@ export const GET: RequestHandler = async ({ url, locals }) => {
       conditions.push(`production_date <= $${params.length}`);
     }
     const result = await query<Order>(
-      `SELECT orders.*, orders.production_date::text AS production_day, (SELECT filename FROM imports i WHERE i.id=orders.import_batch_id AND i.tenant_id=orders.tenant_id) AS import_filename, (SELECT snapshot FROM bundle_import_lines b WHERE b.id=orders.bundle_line_id AND b.tenant_id=orders.tenant_id) AS bundle_snapshot, (SELECT NOT bu.active FROM bundle_import_lines b JOIN bundles bu ON bu.id=b.bundle_id AND bu.tenant_id=b.tenant_id WHERE b.id=orders.bundle_line_id AND b.tenant_id=orders.tenant_id) AS bundle_archived FROM orders WHERE ${conditions.join(' AND ')} ORDER BY production_date DESC, created_at DESC`,
+      `SELECT orders.*, orders.production_date::text AS production_date, orders.production_date::text AS production_day, (SELECT filename FROM imports i WHERE i.id=orders.import_batch_id AND i.tenant_id=orders.tenant_id) AS import_filename, (SELECT snapshot FROM bundle_import_lines b WHERE b.id=orders.bundle_line_id AND b.tenant_id=orders.tenant_id) AS bundle_snapshot, (SELECT NOT bu.active FROM bundle_import_lines b JOIN bundles bu ON bu.id=b.bundle_id AND bu.tenant_id=b.tenant_id WHERE b.id=orders.bundle_line_id AND b.tenant_id=orders.tenant_id) AS bundle_archived FROM orders WHERE ${conditions.join(' AND ')} ORDER BY orders.production_date DESC, created_at DESC`,
       params
     );
     return json(result.rows);
@@ -86,11 +86,11 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         const line = found.rows[0];
         if (line) {
           if (line.qty + qty > 100000) throw new ValidationError('That would put more than 100000 bags on one line.');
-          const updated = await client.query('UPDATE orders SET qty = qty + $1 WHERE id = $2 AND tenant_id = $3 RETURNING *', [qty, line.id, tenantId]);
+          const updated = await client.query('UPDATE orders SET qty = qty + $1 WHERE id = $2 AND tenant_id = $3 RETURNING *, production_date::text AS production_date, production_date::text AS production_day', [qty, line.id, tenantId]);
           return json({ ...updated.rows[0], merged: true });
         }
         const created = await client.query(
-          `INSERT INTO orders (id, product_id, qty, production_date, tenant_id, grind) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+          `INSERT INTO orders (id, product_id, qty, production_date, tenant_id, grind) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *, production_date::text AS production_date, production_date::text AS production_day`,
           [id, productId, qty, productionDate, tenantId, grind]
         );
         return json({ ...created.rows[0], merged: false }, { status: 201 });
@@ -102,7 +102,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       const result = await client.query(
         `INSERT INTO orders (id, product_id, qty, production_date, tenant_id, grind)
          VALUES ($1, $2, $3, $4, $5, $6)
-         RETURNING *`,
+         RETURNING *, production_date::text AS production_date, production_date::text AS production_day`,
         [id, productId, qty, productionDate, tenantId, grind]
       );
       return json(result.rows[0], { status: 201 });
@@ -132,7 +132,7 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
       for (const day of [...new Set([current.rows[0].day, productionDate])].sort()) await assertDayOpen(client, tenantId, day);
       const result = await client.query(
         `UPDATE orders SET product_id = $2, qty = $3, production_date = $4
-         WHERE id = $1 AND tenant_id = $5 RETURNING *`,
+         WHERE id = $1 AND tenant_id = $5 RETURNING *, production_date::text AS production_date, production_date::text AS production_day`,
         [orderId, productId, qty, productionDate, tenantId]
       );
       if (!result.rows[0]) return json({ error: 'Order not found' }, { status: 404 });
