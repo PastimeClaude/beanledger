@@ -21,7 +21,7 @@ describe('bundle cycles',()=>{
 describe('bundle expansion',()=>{
   it('expands each subscription before aggregation',()=>{
     const csv='Name,Qty\nSubscription,2\nSubscription,2';
-    const parsed=parseWithConfigDetails(csv,{productNameColumn:'Name',quantityColumn:'Qty',aggregate:true},true);
+    const parsed=parseWithConfigDetails(csv,{productNameColumn:'Name',quantityColumn:'Qty',aggregate:true},true, name => name === "Subscription");
     expect(parsed.rows).toEqual([{productName:'Subscription',quantity:4}]);
     const expanded=parsed.names.flatMap(r=>expandBundle(bundle,revision,r.quantity,products));
     expect(expanded.map(c=>c.product_id)).toEqual(['p0','p1','p0','p1']);
@@ -40,7 +40,7 @@ describe('bundle expansion',()=>{
     expect(()=>expandBundle({...bundle,quantity_mode:'packs'},{...revision,components:[{...revision.components[0],quantity:1000}]},1000,products)).toThrow('exceeds');
   });
   it('retains invalid source quantities for bundle validation rather than rounding or dropping them',()=>{
-    const parsed=parseWithConfigDetails('Name,Qty\nSubscription,2.5\nSubscription,2bags\nSubscription,0',{productNameColumn:'Name',quantityColumn:'Qty'},true);
+    const parsed=parseWithConfigDetails('Name,Qty\nSubscription,2.5\nSubscription,2bags\nSubscription,0',{productNameColumn:'Name',quantityColumn:'Qty'},true, name => name === "Subscription");
     expect(parsed.names).toHaveLength(3);
     for(const row of parsed.names) expect(()=>expandBundle(bundle,revision,row.quantity,products)).toThrow();
   });

@@ -55,34 +55,9 @@ Product B,5
       expect(rows).toHaveLength(2);
     });
 
-    it('skips rows with zero or negative quantity', () => {
-      const csv = `name,qty
-Product A,3
-Product B,0
-Product C,-1
-Product D,2`;
-      const rows = parseWithConfig(csv, {
-        productNameColumn: 'name',
-        quantityColumn: 'qty'
-      });
-
-      expect(rows).toEqual([
-        { productName: 'Product A', quantity: 3 },
-        { productName: 'Product D', quantity: 2 }
-      ]);
-    });
-
-    it('skips rows with non-numeric quantity', () => {
-      const csv = `name,qty
-Product A,3
-Product B,abc
-Product C,2`;
-      const rows = parseWithConfig(csv, {
-        productNameColumn: 'name',
-        quantityColumn: 'qty'
-      });
-
-      expect(rows).toHaveLength(2);
+    it.each(['', '0', '-1', '1.5', '2x', '1e2', '100001'])('rejects invalid quantity %s before aggregation', raw => {
+      const config = { productNameColumn:'name', quantityColumn:'qty', aggregate:true };
+      expect(() => parseWithConfig(`name,qty\nA,1\nA,${raw}`,config)).toThrow('CSV record 3 has quantity "'+raw+'"');
     });
   });
 
@@ -209,10 +184,10 @@ Coffee A,5`;
       })).toThrow('not found');
     });
 
-    it('returns empty array when all rows are invalid', () => {
+    it('returns empty array when no rows have product names', () => {
       const csv = `name,qty
 ,3
-Product A,abc
+,abc
 ,`;
       const rows = parseWithConfig(csv, {
         productNameColumn: 'name',

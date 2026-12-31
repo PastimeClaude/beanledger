@@ -1,3 +1,4 @@
+import { combinedQuantity } from '$lib/csv/quantity';
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { createHash } from 'node:crypto';
@@ -30,6 +31,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       // Saves lock the parent bundle; hold a shared lock through expansion and insertion.
       await client.query('SELECT id FROM bundles WHERE tenant_id=$1 ORDER BY id FOR SHARE', [tenantId]);
       const bundles = await loadBundles(tenantId, client);
+      const bundleNames = new Set(bundles.map(b=>bundleNameKey(bundleLineName(b))));
       let csvRows: CsvRow[];
       let sourceRecords: NameChange[];
       let nameChanges: NameChange[] = [];
@@ -42,7 +44,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         aggregate = config.aggregate === true;
         grindConfig = config.grind && (config.grind.fromName || config.grind.column) ? config.grind : undefined;
         try {
-          const parsed = parseWithConfigDetails(csvText, {...config, aggregate:false}, true);
+          const parsed = parseWithConfigDetails(csvText, {...config, aggregate:false}, true, name => bundleNames.has(bundleNameKey(name)));
           csvRows = parsed.rows;
           sourceRecords = parsed.names;
           nameChanges = parsed.names.filter(r => r.original !== r.cleaned);
@@ -51,7 +53,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
           throw err;
         }
       } else {
-        csvRows = parseOrderCsv(csvText);
+        try { csvRows = parseOrderCsv(csvText); }
+        catch (err) { throw new ValidationError(err instanceof Error ? err.message : 'Invalid CSV'); }
         sourceRecords = csvRows.map((r,i)=>({record:i+2,original:r.productName,cleaned:r.productName,quantity:r.quantity}));
       }
       const products = (await client.query<Product>(`SELECT p.* FROM products p JOIN roast_groups g ON g.id=p.group_id AND g.tenant_id=p.tenant_id
@@ -60,7 +63,6 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       const bundleLines: BundleSnapshot[] = [];
       const skippedBundles: {record:number;name:string}[] = [];
       const bundleErrors: {record:number; name:string; error:string}[] = [];
-      const bundleNames = new Set(bundles.map(b=>bundleNameKey(bundleLineName(b))));
       for (const row of sourceRecords) {
         const bundle = bundles.find(b=>bundleNameKey(bundleLineName(b))===bundleNameKey(row.cleaned));
         if (!bundle) continue;
@@ -108,7 +110,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
           const k = `${row.productName}\u0000${row.grind ?? ''}`;
           const seen = tally.get(k);
           if (!seen) { tally.set(k, { ...row }); continue; }
-          seen.quantity += row.quantity;
+          try { seen.quantity = combinedQuantity(seen.quantity, row.quantity, row.record!); }
+          catch (err) { throw new ValidationError((err as Error).message); }
           seen.grindConflict ??= row.grindConflict;
           seen.grindQuestion ??= row.grindQuestion;
           seen.grindNamePending ||= row.grindNamePending;

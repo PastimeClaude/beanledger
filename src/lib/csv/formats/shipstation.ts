@@ -1,3 +1,4 @@
+import { quantity as readQuantity } from '../quantity';
 import type { CsvRow } from '../types';
 import { type CsvFormat, parseCsv } from './types';
 
@@ -29,17 +30,15 @@ export const shipstationFormat: CsvFormat = {
     }
 
     const rows: CsvRow[] = [];
-    for (const cols of records.slice(1)) {
+    for (const [index, cols] of records.slice(1).entries()) {
       const productName = cols[nameCol] ?? '';
-      const quantity = parseInt(cols[qtyCol] ?? '', 10);
-      if (!productName || !Number.isFinite(quantity) || quantity <= 0) continue;
-
+      if (!productName) continue;
       // Skip non-product rows (discounts, etc)
       if (productName.includes('DISCOUNT') || productName.includes('Additional')) {
         continue;
       }
 
-      rows.push({ productName, quantity });
+      rows.push({ productName, quantity: readQuantity(cols[qtyCol] ?? '', index + 2) });
     }
 
     return rows;

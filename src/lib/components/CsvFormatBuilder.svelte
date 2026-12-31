@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { CsvFormat } from '$lib/types';
+  import { combinedQuantity } from '$lib/csv/quantity';
   import { parseWithConfigDetails } from '$lib/csv/formats/generic';
   import { parseNameRulesText } from '$lib/csv/formats/name-rules';
   import { parseCsv } from '$lib/csv/formats/types';
@@ -111,7 +112,7 @@
         const grindLabel = found.questions.length ? `${found.questions.map(q => q.raw).join(', ')}? (asked on import)` : found.grind ?? WHOLE_BEAN;
         const key = aggregate ? `${found.productName}\u0000${grindLabel}` : String(i);
         const seen = tally.get(key);
-        if (seen) seen.quantity += row.quantity;
+        if (seen) seen.quantity = combinedQuantity(seen.quantity, row.quantity, parsed.names[i].record);
         else tally.set(key, { productName: found.productName, quantity: row.quantity, grindLabel });
       });
       return { ...parsed, rows: [...tally.values()] };
