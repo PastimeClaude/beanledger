@@ -170,3 +170,63 @@ test('a move racing an import delete never leaves a line behind', async ({ page 
     expect(await (await api.get(`/api/orders?date=${D2}`)).json()).toEqual([]);
   }
 });
+
+test('a product or group with orders on a finished day cannot be permanently deleted', async ({ page }) => {
+  const api = page.request;
+  const { group, product } = await setup(api);
+  await api.post('/api/orders', { data: { product_id: product.id, qty: 1, production_date: D1 } });
+  await api.post('/api/production-days', { data: { production_date: D1, status: 'active' } });
+
+  // The preview opens while D1 is still open, then D1 is finished.
+  const before = await (await api.get(`/api/catalog/delete-impact?product=${product.id}`)).json();
+  expect(before.blocked).toBeNull();
+  const groupBefore = await (await api.get(`/api/catalog/delete-impact?group=${group.id}`)).json();
+  expect((await api.patch(`/api/production-days/${D1}`, { data: { status: 'completed' } })).ok()).toBe(true);
+  for (const res of [
+    await api.delete(`/api/products?id=${product.id}&permanent=true&expect=${before.fingerprint}`),
+    await api.delete(`/api/groups?id=${group.id}&permanent=true&expect=${groupBefore.fingerprint}`)
+  ]) {
+    expect(res.status()).toBe(409);
+    expect((await res.json()).code).toBe('blocked');
+  }
+
+  // A fresh preview names the finished day, for both product and group.
+  for (const q of [`product=${product.id}`, `group=${group.id}`]) {
+    const now = await (await api.get(`/api/catalog/delete-impact?${q}`)).json();
+    expect(now.finished_days).toEqual([D1]);
+    expect(now.blocked).toContain('finished roast day');
+    expect((await api.delete(`/api/${q.startsWith('product') ? 'products' : 'groups'}?id=${q.split('=')[1]}&permanent=true&expect=${now.fingerprint}`)).status()).toBe(409);
+  }
+  expect(await (await api.get(`/api/orders?date=${D1}`)).json()).toHaveLength(1);
+
+  // Reopened, the delete goes through.
+  expect((await api.patch(`/api/production-days/${D1}`, { data: { status: 'active' } })).ok()).toBe(true);
+  const open = await (await api.get(`/api/catalog/delete-impact?product=${product.id}`)).json();
+  expect(open.blocked).toBeNull();
+  expect((await api.delete(`/api/products?id=${product.id}&permanent=true&expect=${open.fingerprint}`)).ok()).toBe(true);
+});
+
+test('a carryover edit refused because the day was finished elsewhere is put back and explained', async ({ page }) => {
+  const api = page.request;
+  const { group, product } = await setup(api);
+  await api.post('/api/leftovers', { data: { group_id: group.id, lbs: 3 } });
+  await api.post('/api/orders', { data: { product_id: product.id, qty: 1, production_date: D1 } });
+  await api.post('/api/production-days', { data: { production_date: D1, status: 'active' } });
+  await page.goto(`/planner?date=${D1}`);
+  await page.waitForLoadState('networkidle');
+  const input = page.getByLabel('Sure Thing leftover (lb)');
+  await expect(input).toHaveValue('3.00');
+
+  // Another tab finishes the day.
+  const other = await page.context().newPage();
+  expect((await other.request.patch(`/api/production-days/${D1}`, { data: { status: 'completed' } })).ok()).toBe(true);
+  await other.close();
+
+  await input.fill('25');
+  await input.blur();
+  await expect(page.getByRole('alert').filter({ hasText: 'finished' })).toBeVisible();
+  await expect(input).toHaveValue('3.00');
+  await expect(input).toBeDisabled();
+  await expect(page.getByRole('status').filter({ hasText: 'This roast day is finished' })).toBeVisible();
+  expect(((await (await api.get(`/api/leftovers?date=${D1}`)).json()) as { lbs: number }[]).map(r => r.lbs)).toEqual([3]);
+});

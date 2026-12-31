@@ -345,13 +345,30 @@
     }
   }
 
+  let leftoverError = $state('');
+  /**
+   * Save a carryover edit. If the server refuses it (the day was finished
+   * somewhere else, or the connection dropped), put the saved value back and
+   * say why. A 409 means the day is finished, so reload it locked.
+   */
   async function updateLeftover(groupId: string, value: number, componentId?: string) {
-    leftovers[leftoverKey(groupId, componentId)] = value;
-    await fetch('/api/leftovers', {
+    const key = leftoverKey(groupId, componentId);
+    const before = leftovers[key];
+    leftovers[key] = value;
+    leftoverError = '';
+    const res = await fetch('/api/leftovers', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ group_id: groupId, component_id: componentId, lbs: value, date: productionDate })
-    });
+    }).catch(() => null);
+    if (res?.ok) return;
+    const data = res ? await res.json().catch(() => ({})) : {};
+    if (before === undefined) delete leftovers[key]; else leftovers[key] = before;
+    leftoverError = data.error || 'The carryover was not saved. Check your connection and try again.';
+    if (res?.status === 409) {
+      await loadProductionDayStatus();
+      await loadData();
+    }
   }
 
   function formatProductionDate(dateStr: string) {
@@ -424,6 +441,9 @@
     </div>
   </div>
 
+  {#if leftoverError}
+    <div class="shelf-error leftover-error" role="alert">{leftoverError}</div>
+  {/if}
   {#if dayLocked}
     <div class="locked-flag" role="status">This roast day is finished. Its orders, imports and the carryover it started with are locked. Reopen the day to change them.</div>
   {/if}
@@ -696,6 +716,7 @@
     border-color: var(--accent-hover);
   }
 
+  .leftover-error { margin: 0 0 16px; padding: 10px 14px; border: 1px solid var(--danger); color: var(--danger); background: var(--bg-raised); font-size: 12px; }
   .locked-flag { margin: 0 0 16px; padding: 10px 14px; border: 1px solid var(--border); border-left: 4px solid var(--text); background: var(--bg-raised); font-size: 12px; }
   .add-manual-btn:disabled { opacity: .5; cursor: not-allowed; }
   .status-badge {
