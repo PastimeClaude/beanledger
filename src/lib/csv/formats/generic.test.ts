@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseWithConfig } from './generic';
+import { parseWithConfig, parseWithConfigDetails } from './generic';
 
 const shipstationCsv = `"Item - Name","Item - Qty"
 "Ethiopia Natural - 10oz","4"
@@ -25,9 +25,9 @@ describe('parseWithConfig', () => {
       });
 
       expect(rows).toEqual([
-        { productName: 'Ethiopia Natural - 10oz', quantity: 4 },
-        { productName: 'Guatemala Honey - 5lb', quantity: 2 },
-        { productName: 'Sure Thing - 12oz', quantity: 7 }
+        { productName: 'Ethiopia Natural - 10oz', quantity: 4, record: 2 },
+        { productName: 'Guatemala Honey - 5lb', quantity: 2, record: 3 },
+        { productName: 'Sure Thing - 12oz', quantity: 7, record: 4 }
       ]);
     });
 
@@ -69,8 +69,8 @@ Product B,5
       });
 
       expect(rows).toEqual([
-        { productName: 'Ethiopia Natural - 10oz Bag', quantity: 4 },
-        { productName: 'Guatemala Honey - 5lb Bag', quantity: 2 }
+        { productName: 'Ethiopia Natural - 10oz Bag', quantity: 4, record: 2 },
+        { productName: 'Guatemala Honey - 5lb Bag', quantity: 2, record: 3 }
       ]);
     });
 
@@ -195,6 +195,22 @@ Coffee A,5`;
       });
 
       expect(rows).toEqual([]);
+    });
+  });
+
+  describe('rows with no quantity', () => {
+    const config = { productNameColumn: 'name', quantityColumn: 'qty' };
+    it('block the import and name every record', () => {
+      expect(() => parseWithConfig('name,qty\nA,1\nB,0\nC,\nD,2', config)).toThrow('CSV records 3 and 4 have no quantity');
+    });
+    it('are left out, and noted, when the operator chose to skip them', () => {
+      const skipped: number[] = [];
+      const parsed = parseWithConfigDetails('name,qty\nA,1\nB,0\nC,\nD,2', config, false, () => false, { skipEmpty: true, skipped });
+      expect(parsed.rows.map(r => r.productName)).toEqual(['A', 'D']);
+      expect(skipped).toEqual([3, 4]);
+    });
+    it('still reject malformed quantities when skipping', () => {
+      expect(() => parseWithConfigDetails('name,qty\nA,0\nB,1.5', config, false, () => false, { skipEmpty: true })).toThrow('record 3 has quantity "1.5"');
     });
   });
 });

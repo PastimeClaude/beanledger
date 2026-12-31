@@ -31,6 +31,17 @@
   let bundleLines = $state<BundleSnapshot[]>([]);
   let bundleErrors = $state<{record:number;name:string;error:string}[]>([]);
   let skippedBundles = $state<{record:number;name:string}[]>([]);
+  // Rows with a blank or 0 quantity block the import until the operator
+  // chooses to skip them. The choice holds only for the text it was made on.
+  let emptyRecords = $state<number[]>([]);
+  let skipEmptyFor = $state<string | null>(null);
+  let skippedEmpty = $state<number[]>([]);
+  const skipEmptyQuantities = $derived(skipEmptyFor !== null && skipEmptyFor === csvText);
+  function skipEmptyRows() {
+    skipEmptyFor = csvText;
+    emptyRecords = [];
+    void handlePreview();
+  }
   let bundlePreviewToken = $state('');
   let bundleHandling = $state<'expand'|'components'>('expand');
   let hasBundles = $state(false);
@@ -498,16 +509,20 @@
           productionDate,
           confirm: false,
           bundleHandling,
-          formatId: selectedFormatId
+          formatId: selectedFormatId,
+          skipEmptyQuantities
         })
       });
 
       const data = await res.json();
 
+      emptyRecords = [];
       if (!res.ok) {
         error = data.error || 'Preview failed';
+        if (data.code === 'empty_quantities') emptyRecords = data.records ?? [];
         return;
       }
+      skippedEmpty = data.skippedEmpty ?? [];
 
       bundleLines = data.bundleLines ?? [];
       bundleErrors = data.bundleErrors ?? [];
@@ -566,7 +581,8 @@
           bundleHandling,
           bundlePreviewToken,
           manualMatches,
-          formatId: selectedFormatId
+          formatId: selectedFormatId,
+          skipEmptyQuantities
         })
       });
 
@@ -574,6 +590,7 @@
 
       if (!res.ok) {
         error = data.error || 'Import failed';
+        if (data.code === 'empty_quantities') emptyRecords = data.records ?? [];
         return;
       }
 
@@ -652,7 +669,11 @@
     ></textarea>
 
     {#if error}
-      <div class="error">{error}</div>
+      <div class="error">{error}
+        {#if emptyRecords.length}
+          <button type="button" class="skip-empty" onclick={skipEmptyRows} disabled={loading}>Skip {emptyRecords.length === 1 ? 'this row' : `these ${emptyRecords.length} rows`} and preview again</button>
+        {/if}
+      </div>
     {/if}
 
     <button type="button" onclick={() => handlePreview()} disabled={loading || !csvText.trim()}>
@@ -679,6 +700,7 @@
           <p>Update Catalog → Bundles, then preview again.</p>
         </div>
       {/if}
+      {#if skippedEmpty.length}<p role="status">Skipping {skippedEmpty.length} row{skippedEmpty.length === 1 ? '' : 's'} with no quantity: record{skippedEmpty.length === 1 ? '' : 's'} {skippedEmpty.join(', ')}.</p>{/if}
       {#if skippedBundles.length}<p>Ignoring {skippedBundles.length} bundle parent line(s). Only the exported component products will be imported.</p>{/if}
       {#if bundleLines.length}
         <details class="cleanup-summary" open>

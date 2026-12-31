@@ -48,8 +48,8 @@ describe('parsers on names with commas', () => {
       quantityColumn: 'qty'
     });
     expect(rows).toEqual([
-      { productName: 'Ethiopia, Natural', quantity: 2 },
-      { productName: 'Kenya "AA"', quantity: 1 }
+      { productName: 'Ethiopia, Natural', quantity: 2, record: 2 },
+      { productName: 'Kenya "AA"', quantity: 1, record: 3 }
     ]);
   });
 

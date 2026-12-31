@@ -14,3 +14,39 @@ export function combinedQuantity(previous: number, added: number, record: number
   }
   return previous + added;
 }
+
+/** Whether rows with no quantity (blank or 0) are skipped, and where to note them. */
+export type QuantityOptions = { skipEmpty?: boolean; skipped?: number[] };
+
+export const isEmptyQuantity = (raw: string) => raw === '' || /^0+$/.test(raw);
+
+/** Named product rows with a blank or 0 quantity. Blocked unless the operator chose to skip them. */
+export class EmptyQuantityError extends Error {
+  constructor(readonly rows: { record: number; raw: string }[]) {
+    const records = rows.map((r) => r.record);
+    super(rows.length === 1
+      ? `CSV record ${records[0]} has quantity ${JSON.stringify(rows[0].raw)}. Enter a quantity, or skip rows with no quantity.`
+      : `CSV records ${records.slice(0, -1).join(', ')} and ${records.at(-1)} have no quantity. Enter quantities, or skip rows with no quantity.`);
+  }
+  get records() { return this.rows.map((r) => r.record); }
+}
+
+/**
+ * Tracks blank and 0 quantities through a parse. skip() is true for such a
+ * row, so the caller leaves it out. finish() then throws for every one of
+ * them unless the operator chose to skip them.
+ */
+export function emptyQuantities(opts?: QuantityOptions) {
+  const found: { record: number; raw: string }[] = [];
+  return {
+    skip(raw: string, record: number) {
+      if (!isEmptyQuantity(raw)) return false;
+      if (opts?.skipEmpty) opts.skipped?.push(record);
+      else found.push({ record, raw });
+      return true;
+    },
+    finish() {
+      if (found.length) throw new EmptyQuantityError(found);
+    }
+  };
+}

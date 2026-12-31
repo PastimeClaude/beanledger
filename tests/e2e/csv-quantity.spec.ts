@@ -12,3 +12,58 @@ test('bad quantities reject both preview and import before writing orders', asyn
   }
   expect(await (await api.get('/api/orders?date=' + productionDate)).json()).toEqual([]);
 });
+
+test('a saved aggregate format names the record that overflows a line, in preview and confirmation', async ({ page }) => {
+  const api = page.request;
+  await api.post('/api/auth/login', { data: TEST_USER });
+  const format = await (await api.post('/api/csv-formats', { data: { name: 'Totals', config: { productNameColumn: 'Name', quantityColumn: 'Qty', aggregate: true } } })).json();
+  const productionDate = '2026-10-02';
+  for (const confirm of [false, true]) {
+    const response = await api.post('/api/orders/import', { data: { csvText: 'Name,Qty\nHouse,100000\nHouse,1', productionDate, confirm, formatId: format.id } });
+    expect(response.status()).toBe(400);
+    expect((await response.json()).error).toContain('CSV record 3 adds 1 to 100000');
+  }
+  expect(await (await api.get('/api/orders?date=' + productionDate)).json()).toEqual([]);
+});
+
+test('rows with no quantity block the import until the operator chooses to skip them', async ({ page }) => {
+  const api = page.request;
+  await api.post('/api/auth/login', { data: TEST_USER });
+  const productionDate = '2026-10-03';
+  await api.post('/api/production-days', { data: { production_date: productionDate } });
+  const group = await (await api.post('/api/groups', { data: { label: 'House', batch_type: 'standard', type: 'single_origin', roast_loss_pct: 15 } })).json();
+  const house = await (await api.post('/api/products', { data: { name: 'House 12oz', lbs: 0.75, group_id: group.id } })).json();
+  // A recognized non-order row (DISCOUNT) is still skipped without asking.
+  const csvText = 'Item - Name,Item - Qty\nHouse 12oz,2\nKenya 12oz,0\nDecaf 12oz,\nDISCOUNT,';
+  const send = (confirm: boolean, skipEmptyQuantities?: boolean) =>
+    api.post('/api/orders/import', { data: { csvText, productionDate, confirm, skipEmptyQuantities } });
+
+  for (const confirm of [false, true]) {
+    const blocked = await send(confirm);
+    expect(blocked.status()).toBe(400);
+    expect(await blocked.json()).toMatchObject({ code: 'empty_quantities', records: [3, 4], error: expect.stringContaining('CSV records 3 and 4 have no quantity') });
+  }
+  expect(await (await api.get('/api/orders?date=' + productionDate)).json()).toEqual([]);
+
+  const preview = await send(false, true);
+  expect(preview.status()).toBe(200);
+  expect((await preview.json()).skippedEmpty).toEqual([3, 4]);
+  expect((await send(true, true)).status()).toBe(200);
+  const orders = await (await api.get('/api/orders?date=' + productionDate)).json();
+  expect(orders.map((o: { product_id: string; qty: number }) => [o.product_id, o.qty])).toEqual([[house.id, 2]]);
+
+  // In the planner: the error offers the skip, and the preview says what it left out.
+  await api.delete('/api/orders?date=' + productionDate);
+  await page.goto('/planner?date=' + productionDate);
+  await page.waitForLoadState('networkidle');
+  const csv = page.locator('.csv-import');
+  await csv.locator('textarea').fill(csvText);
+  await csv.getByRole('button', { name: 'Preview Import' }).click();
+  await expect(csv.locator('.error')).toContainText('CSV records 3 and 4 have no quantity');
+  await csv.getByRole('button', { name: 'Skip these 2 rows and preview again' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Skipping 2 rows with no quantity: records 3, 4.' })).toBeVisible();
+  // Changing the text takes the choice away again.
+  await csv.locator('textarea').fill(csvText + '\nHouse 12oz,1');
+  await csv.getByRole('button', { name: 'Preview Import' }).click();
+  await expect(csv.locator('.error')).toContainText('have no quantity');
+});

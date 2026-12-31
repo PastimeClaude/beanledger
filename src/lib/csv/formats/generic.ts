@@ -1,4 +1,4 @@
-import { quantity as readQuantity, combinedQuantity } from '../quantity';
+import { quantity as readQuantity, combinedQuantity, emptyQuantities, type QuantityOptions } from '../quantity';
 import type { CsvRow } from '../types';
 import { parseCsv } from './types';
 import { compileNameRules, NameRuleError } from './name-rules';
@@ -105,7 +105,8 @@ export function parseWithConfigDetails(
   csvText: string,
   config: GenericFormatConfig,
   preserveSourceQuantities = false,
-  isBundle: (name: string) => boolean = () => false
+  isBundle: (name: string) => boolean = () => false,
+  opts?: QuantityOptions
 ): { rows: CsvRow[]; names: NameChange[] } {
   const cleanName = compileNameRules(config.nameCleanupRules);
   const names: NameChange[] = [];
@@ -129,6 +130,7 @@ export function parseWithConfigDetails(
 
   const rows: CsvRow[] = [];
   const tally = new Map<string, number>();
+  const empty = emptyQuantities(opts);
 
   for (const [index, cols] of records.slice(1).entries()) {
     const original = resolveProductName(config.productNameColumn, cols, headerIndex);
@@ -137,6 +139,10 @@ export function parseWithConfigDetails(
     if (!original) continue;
     const productName = cleanName(original);
     const grindText = grindCol === undefined ? undefined : (cols[grindCol] ?? '');
+    // A blank or 0 on a named row blocks the import unless the operator
+    // chose to skip those rows. Bundle rows keep their own diagnostics.
+    const bundleRow = preserveSourceQuantities && isBundle(productName) && !opts?.skipEmpty;
+    if (!bundleRow && empty.skip(raw, index + 2)) continue;
     // Bundle expansion reports its own per-record errors. Never truncate
     // malformed input or turn a blank into a valid count.
     let qty: number;
@@ -154,9 +160,12 @@ export function parseWithConfigDetails(
     if (config.aggregate) {
       tally.set(productName, combinedQuantity(tally.get(productName) ?? 0, qty, index + 2));
     } else {
-      rows.push({ productName, quantity: qty, ...(grindText === undefined ? {} : { grindText, record: index + 2 }) });
+      // The record number goes with every row, so later totals can name it.
+      rows.push({ productName, quantity: qty, record: index + 2, ...(grindText === undefined ? {} : { grindText }) });
     }
   }
+
+  empty.finish();
 
   if (config.aggregate) {
     return { names, rows: Array.from(tally.entries()).map(([productName, quantity]) => ({
