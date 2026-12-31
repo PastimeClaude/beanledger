@@ -69,6 +69,7 @@
   }
 
   async function startNewDay() {
+    error = '';
     // Reset date to today
     newDayDate = localToday();
 
@@ -123,25 +124,30 @@
     }
   }
 
-  async function finishActiveAndStartNew() {
-    if (!activeDay) return;
+  const occupied = $derived(days.some(day => day.production_date === newDayDate));
+  const cannotCreate = $derived(loading || daysLoading || !!daysError || !newDayDate || occupied);
 
+  async function finishActiveAndStartNew() {
+    if (!activeDay || cannotCreate) return;
+    const destination = newDayDate;
     loading = true;
     error = '';
-
     try {
-      // Finish the active day
-      await fetch(`/api/production-days/${activeDay.production_date}`, {
+      const res = await fetch(`/api/production-days/${activeDay.production_date}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: 'completed' })
+        body: JSON.stringify({ status: 'completed', next_date: destination })
       });
-
-      // Create new day
-      await createNewDay('active');
-    } catch (err) {
-      error = 'Failed to finish active day';
+      if (!res.ok) {
+        error = (await res.json().catch(() => ({}))).error || 'Could not start a new roast day.';
+        return;
+      }
+      showNewDayModal = false;
+      await goto(`/planner?date=${destination}`);
+    } catch {
+      error = 'Could not verify the switch. Check the current roast day before retrying.';
     } finally {
+      await loadDays();
       loading = false;
     }
   }
@@ -290,6 +296,8 @@
 {#if showNewDayModal}
   <div class="modal-overlay" onclick={() => showNewDayModal = false}>
     <div class="modal" onclick={(e) => e.stopPropagation()}>
+      {#if error}<p role="alert">{error}</p>{/if}
+      {#if occupied}<p role="status">That date already has a roast day. Choose another date.</p>{/if}
       {#if activeDay}
         <h2>Active Roast Day Found</h2>
         <p>You have an unfinished roast day for <strong>{formatDate(activeDay.production_date)}</strong>.</p>
@@ -300,19 +308,19 @@
           <input
             id="new-day-date"
             type="date"
-            bind:value={newDayDate}
+            bind:value={newDayDate} disabled={loading} onchange={() => error = ''}
             min="2020-01-01"
           />
         </div>
 
         <div class="modal-actions">
-          <button onclick={finishActiveAndStartNew} disabled={loading}>
+          <button onclick={finishActiveAndStartNew} disabled={cannotCreate}>
             Finish {formatDate(activeDay.production_date)} and start new
           </button>
           <button onclick={continueActiveDay} disabled={loading}>
             Continue working on {formatDate(activeDay.production_date)}
           </button>
-          <button onclick={() => { showNewDayModal = false; createNewDay('scheduled'); }} disabled={loading}>
+          <button onclick={() => { createNewDay('scheduled'); }} disabled={cannotCreate}>
             Plan ahead (keep current active)
           </button>
           <button class="cancel" onclick={() => showNewDayModal = false} disabled={loading}>
@@ -328,16 +336,16 @@
           <input
             id="new-day-date"
             type="date"
-            bind:value={newDayDate}
+            bind:value={newDayDate} disabled={loading} onchange={() => error = ''}
             min="2020-01-01"
           />
         </div>
 
         <div class="modal-actions">
-          <button onclick={() => createNewDay('active')} disabled={loading}>
+          <button onclick={() => createNewDay('active')} disabled={cannotCreate}>
             Create as Active
           </button>
-          <button onclick={() => createNewDay('scheduled')} disabled={loading}>
+          <button onclick={() => createNewDay('scheduled')} disabled={cannotCreate}>
             Create as Scheduled
           </button>
           <button class="cancel" onclick={() => showNewDayModal = false} disabled={loading}>
