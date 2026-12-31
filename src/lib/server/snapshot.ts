@@ -93,6 +93,8 @@ export async function writeCompletionSnapshot(
     shelfUsed: shelf.used,
     // The shelf this day started with, frozen while the day stays finished.
     shelfIn: shelfMap(shelfItems),
+    // The carryover the day started with. A finished day shows this, frozen.
+    opening: leftoverIn,
     groups: groups.rows,
     products: products.rows,
     batchOverrides: overrideMap,

@@ -2,6 +2,7 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { createHash } from 'node:crypto';
 import { withTransaction } from '$lib/db';
+import { assertDayOpen } from '$lib/server/day-lock';
 import { parseOrderCsv, matchProducts, type CsvRow, type MatchResult } from '$lib/csv';
 import { parseWithConfigDetails, type NameChange } from '$lib/csv/formats/generic';
 import { detectGrind, questionKey, type GrindConfig, type GrindQuestion } from '$lib/csv/grind';
@@ -139,6 +140,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       const response = {matches,unmatched,total:matches.length,nameChanges,bundleLines,bundleErrors,bundlePreviewToken,skippedBundles,
         grindQuestions:[...grindQuestions.values()]};
       if (body.confirm !== true) return json(response);
+      await assertDayOpen(client, tenantId, productionDate);
       if (bundleErrors.length) throw new ValidationError('Resolve every bundle issue and preview again before importing.');
       if (grindQuestions.size) throw new ValidationError('Answer the grind questions on the preview before importing.');
       // A rename can remove the last bundle match between preview and confirmation.
