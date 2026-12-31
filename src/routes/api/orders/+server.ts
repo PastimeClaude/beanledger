@@ -1,10 +1,21 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { query } from '$lib/db';
+import { query, withTransaction } from '$lib/db';
 import { newId } from '$lib/server/ids';
 import {
-  handle, readBody, requireNumber, requireDate, optionalId, requireId, paramDate, paramId
+  handle, readBody, requireNumber, requireDate, optionalId, requireId, paramDate, paramId, ValidationError
 } from '$lib/server/validate';
+import { WHOLE_BEAN } from '$lib/csv/grind';
+
+/** A grind name, or null for Whole Bean. */
+function readGrind(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string') throw new ValidationError('grind must be text.');
+  const grind = value.trim().replace(/\s+/g, ' ');
+  if (!grind || grind.toLowerCase() === WHOLE_BEAN.toLowerCase()) return null;
+  if (grind.length > 40) throw new ValidationError('grind must be 40 characters or fewer.');
+  return grind;
+}
 import type { Order } from '$lib/types';
 
 export const GET: RequestHandler = async ({ url, locals }) => {
@@ -53,17 +64,42 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     if (!(await productExists(productId, tenantId, true))) {
       return json({ error: 'product_id does not name one of your products' }, { status: 400 });
     }
+    const qty = requireNumber(body, 'qty', { min: 1, max: 100000, integer: true });
+    const productionDate = requireDate(body, 'production_date');
+    const grind = readGrind(body.grind);
+    const id = optionalId(body) ?? newId('ord');
+
+    // merge: a manual add joins the day's manual line for the same product and
+    // grind. Imported and bundle lines are never touched, so each import keeps
+    // its own line and deleting an import never takes manual bags with it.
+    if (body.merge === true) {
+      return withTransaction(async (client) => {
+        await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`manual-order:${tenantId}:${productId}:${productionDate}:${grind ?? ''}`]);
+        const found = await client.query<Order>(
+          `SELECT * FROM orders WHERE tenant_id = $1 AND product_id = $2 AND production_date = $3
+             AND grind IS NOT DISTINCT FROM $4 AND import_batch_id IS NULL AND bundle_line_id IS NULL
+           ORDER BY created_at LIMIT 1 FOR UPDATE`,
+          [tenantId, productId, productionDate, grind]
+        );
+        const line = found.rows[0];
+        if (line) {
+          if (line.qty + qty > 100000) throw new ValidationError('That would put more than 100000 bags on one line.');
+          const updated = await client.query('UPDATE orders SET qty = qty + $1 WHERE id = $2 AND tenant_id = $3 RETURNING *', [qty, line.id, tenantId]);
+          return json({ ...updated.rows[0], merged: true });
+        }
+        const created = await client.query(
+          `INSERT INTO orders (id, product_id, qty, production_date, tenant_id, grind) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+          [id, productId, qty, productionDate, tenantId, grind]
+        );
+        return json({ ...created.rows[0], merged: false }, { status: 201 });
+      });
+    }
+
     const result = await query(
-      `INSERT INTO orders (id, product_id, qty, production_date, tenant_id)
-       VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO orders (id, product_id, qty, production_date, tenant_id, grind)
+       VALUES ($1, $2, $3, $4, $5, $6)
        RETURNING *`,
-      [
-        optionalId(body) ?? newId('ord'),
-        productId,
-        requireNumber(body, 'qty', { min: 1, max: 100000, integer: true }),
-        requireDate(body, 'production_date'),
-        tenantId
-      ]
+      [id, productId, qty, productionDate, tenantId, grind]
     );
     return json(result.rows[0], { status: 201 });
   });

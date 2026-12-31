@@ -1,7 +1,8 @@
 <script lang="ts">
   import './workspace-actions.css';
   import { onMount } from 'svelte';
-  import type { RoastGroup, Product, Order, BatchOverride } from '$lib/types';
+  import type { RoastGroup, Product, Order, BatchOverride, CsvFormat } from '$lib/types';
+  import { STARTER_GRINDS, WHOLE_BEAN } from '$lib/csv/grind';
   import { batchSizeMap, calcGroup, type BatchSize, formatPackageSize, formatWeight, parseWeight, toUnits, unitLabel } from '$lib/calc';
   import { units } from '$lib/stores/units';
   import { componentLeftovers, leftoverKey, splitLeftoverKey } from '$lib/blends';
@@ -31,6 +32,27 @@
   let batchOverrides = $state<Record<string, BatchSize>>({});
   let selectedProductId = $state('');
   let qty = $state(1);
+  // Manual adds can be ground. '' is Whole Bean.
+  let manualGrind = $state('');
+  let manualError = $state('');
+  let addingManual = $state(false);
+  let formatGrinds = $state<string[]>([]);
+  const grindChoices = $derived([...new Set([
+    ...formatGrinds,
+    ...orders.map((o) => o.grind).filter((g): g is string => !!g),
+    ...Object.keys(STARTER_GRINDS)
+  ])].filter((g) => g !== WHOLE_BEAN).sort());
+  async function openManualAdd() {
+    manualError = ''; manualGrind = ''; qty = 1;
+    showManualAddModal = true;
+    try {
+      const res = await fetch('/api/csv-formats');
+      if (res.ok) {
+        const formats: CsvFormat[] = await res.json();
+        formatGrinds = formats.flatMap((f) => Object.keys(f.config.grind?.words ?? {}));
+      }
+    } catch { /* the starter list is enough */ }
+  }
 
   let productionDate = $state(initialDate);
   let sortBy = $state<'type' | 'label' | 'batch_type' | 'needed'>('type');
@@ -259,31 +281,35 @@
     }
   }
 
-  async function addOrder(product: Product) {
-    const existing = orders.find((o) => o.product_id === product.id && !o.bundle_line_id);
-
-    if (existing) {
-      existing.qty += qty;
-      await fetch('/api/orders', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(existing)
-      });
-    } else {
+  /**
+   * A manual add joins the day's manual line for the same product and grind.
+   * The server does the adding, so the count is right even if the page is
+   * stale, and imported lines stay separate.
+   */
+  async function addOrder(product: Product): Promise<boolean> {
+    manualError = '';
+    addingManual = true;
+    try {
       const res = await fetch('/api/orders', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ product_id: product.id, qty, production_date: productionDate })
+        body: JSON.stringify({ product_id: product.id, qty, production_date: productionDate, grind: manualGrind || null, merge: true })
       });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        alert(data.error || 'Failed to add order');
-        return;
-      }
-      orders = [...orders, await res.json()];
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { manualError = data.error || 'Could not add that product.'; return false; }
+      const { merged: _merged, ...saved } = data as Order & { merged?: boolean };
+      orders = orders.some((o) => o.id === saved.id)
+        ? orders.map((o) => (o.id === saved.id ? { ...o, qty: saved.qty } : o))
+        : [saved, ...orders];
+      selectedProductId = '';
+      return true;
+    } catch {
+      manualError = 'The connection dropped. Check the roast requirements before adding again.';
+      await loadData();
+      return false;
+    } finally {
+      addingManual = false;
     }
-
-    selectedProductId = '';
   }
 
   /** calcGroup wants extras by group id, or by component id for post-roast. */
@@ -402,7 +428,7 @@
   <ImportHistory bind:this={importHistory} productionDate={productionDate} onDelete={loadData} />
 
   <div class="search-and-sort">
-    <button class="add-manual-btn" onclick={() => (showManualAddModal = true)}>
+    <button class="add-manual-btn" onclick={openManualAdd}>
       + Add Manual Product
     </button>
     <div class="sort-control">
@@ -474,7 +500,7 @@
         <tbody role="rowgroup" id="details-{group.id}" hidden={!expandedGroups.has(group.id)}>
           {#each entries as { order, product } (order.id)}
             <tr role="row" class="order-row">
-              <th role="rowheader" scope="row">{product.name} <small>×{order.qty}{!order.import_batch_id?.trim() ? ' · Manual' : ''}</small>{#if order.bundle_archived}<span class="flag-tag outline">Archived bundle · {order.bundle_snapshot?.name}</span>{/if}</th>
+              <th role="rowheader" scope="row">{product.name} <small>×{order.qty}{order.grind ? ` · Grind: ${order.grind}` : ''}{order.bundle_line_id ? ' · Bundle' : order.import_batch_id?.trim() ? ' · Imported' : ' · Manual'}</small>{#if order.bundle_archived}<span class="flag-tag outline">Archived bundle · {order.bundle_snapshot?.name}</span>{/if}</th>
               <td role="cell"><span class="mobile-label" aria-hidden="true">Order total</span>{formatWeight(product.lbs * order.qty, $units)}</td>
               <td role="cell" colspan="4"><button class="remove-order" onclick={() => deleteOrder(order.id)} aria-label="Remove {product.name} from production day">Remove</button></td>
             </tr>
@@ -561,18 +587,22 @@
             />
           </label>
           <ProductPicker products={activeProducts} {groups} bind:value={selectedProductId}/>
+          <label>
+            <span class="label-text">Grind</span>
+            <select bind:value={manualGrind}>
+              <option value="">{WHOLE_BEAN}</option>
+              {#each grindChoices as g}<option value={g}>{g}</option>{/each}
+            </select>
+          </label>
+          {#if manualError}<p class="manual-error" role="alert">{manualError}</p>{/if}
           <button
             class="add-product-btn"
-            disabled={!selectedProduct}
-            onclick={() => {
-              if (selectedProduct) {
-                addOrder(selectedProduct);
-                showManualAddModal = false;
-                selectedProductId = '';
-              }
+            disabled={!selectedProduct || addingManual || !(qty >= 1)}
+            onclick={async () => {
+              if (selectedProduct && await addOrder(selectedProduct)) showManualAddModal = false;
             }}
           >
-            Add Product
+            {addingManual ? 'Adding…' : 'Add Product'}
           </button>
         </div>
       </div>
@@ -716,6 +746,7 @@
     min-width: 200px;
   }
 
+  .manual-error { color: var(--danger); font-size: 12px; margin: 0; }
   .manual-add-modal {
     width: 500px;
   }
@@ -741,7 +772,8 @@
   }
 
   .manual-add-form input[type="number"],
-  .manual-add-form input[type="text"] {
+  .manual-add-form input[type="text"],
+  .manual-add-form select {
     padding: 10px 12px;
     border: 1px solid var(--border);
     border-radius: 0;
