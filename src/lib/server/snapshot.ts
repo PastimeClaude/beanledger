@@ -84,6 +84,8 @@ export async function writeCompletionSnapshot(
       })
       .filter(Boolean),
     leftovers: finalLeftovers,
+    // The carryover the day started with. A finished day shows this, frozen.
+    opening: leftoverIn,
     groups: groups.rows,
     products: products.rows,
     batchOverrides: overrideMap,
