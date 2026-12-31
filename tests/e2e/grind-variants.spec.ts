@@ -184,10 +184,14 @@ async function frenchPressPreview(page: import('@playwright/test').Page) {
   const rows = page.locator('.unmatched-product').filter({ hasText: 'House - Frnch Press' });
   await expect(rows).toHaveCount(2);
   // While the name question is open the rows can't be mapped, so no alias can hide the question.
-  for (const i of [0, 1]) await expect(rows.nth(i)).toContainText('Answer the grind question above first');
+  for (const i of [0, 1]) await expect(rows.nth(i)).toContainText('Answer the grind question before mapping');
   await expect(rows.getByRole('button', { name: 'Map to Existing' })).toHaveCount(0);
   await expect(rows.getByRole('button', { name: 'Add Product' })).toHaveCount(0);
   await expect(rows.getByRole('button', { name: 'Ignore' })).toHaveCount(0);
+  const jump = rows.nth(1).getByRole('button', { name: 'Answer the grind question' });
+  await jump.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('group', {name:'Grind question: Frnch Press'})).toBeFocused();
   return rows.first();
 }
 
@@ -195,7 +199,7 @@ test('a pending name question holds back mapping, and accepting it matches the p
   const unmapped = await frenchPressPreview(page);
   await page.getByRole('group', { name: 'Grind question: Turkish' }).getByRole('button', { name: 'Yes, new grind “Turkish”' }).click();
   // The column question is answered, the name question is still open.
-  await expect(unmapped).toContainText('Answer the grind question above first');
+  await expect(unmapped).toContainText('Answer the grind question before mapping');
   await page.getByRole('group', { name: 'Grind question: Frnch Press' }).getByRole('button', { name: 'Yes, French Press' }).click();
   await expect(page.getByRole('region', { name: 'Grind questions' })).toHaveCount(0);
   await expect(page.locator('.unmatched-product')).toHaveCount(0);
@@ -211,7 +215,7 @@ test('"Not a grind" on a name question makes the full name available for mapping
   await page.getByRole('group', { name: 'Grind question: Turkish' }).getByRole('button', { name: 'Yes, new grind “Turkish”' }).click();
   await page.getByRole('group', { name: 'Grind question: Frnch Press' }).getByRole('button', { name: 'Not a grind' }).click();
   await expect(page.getByRole('region', { name: 'Grind questions' })).toHaveCount(0);
-  await expect(unmapped).not.toContainText('Answer the grind question above first');
+  await expect(unmapped).not.toContainText('Answer the grind question before mapping');
   await expect(unmapped.getByRole('button', { name: 'Map to Existing' })).toBeVisible();
 });
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { localToday } from '$lib/packaging-runout';
   import './workspace-actions.css';
   import { onMount } from 'svelte';
   import type { RoastGroup, Product, Order, BatchOverride, CsvFormat } from '$lib/types';
@@ -6,6 +7,7 @@
   import { batchSizeMap, calcGroup, type BatchSize, formatPackageSize, formatWeight, parseWeight, toUnits, unitLabel } from '$lib/calc';
   import { units } from '$lib/stores/units';
   import { componentLeftovers, leftoverKey, splitLeftoverKey } from '$lib/blends';
+  import { applyShelf, shelfMap, type ShelfItem } from '$lib/shelf';
   import CsvImport from './CsvImport.svelte';
   import ImportHistory from './ImportHistory.svelte';
   import PickList from './PickList.svelte';
@@ -20,12 +22,31 @@
     initialDate?: string;
   }
 
-  let { initialDate = new Date().toISOString().slice(0, 10) }: Props = $props();
+  let { initialDate = localToday() }: Props = $props();
 
   let groups = $state<RoastGroup[]>([]);
   let products = $state<Product[]>([]);
   let orders = $state<Order[]>([]);
   let leftovers = $state<Record<string, number>>({});
+  // Bags bagged at the end of the last roast day. They fill matching orders first.
+  let shelf = $state<Record<string, number>>({});
+  // A failed read is not an empty shelf: it would roast bags already bagged.
+  let shelfError = $state('');
+  let shelfLoading = $state(false);
+  async function readShelf(res: Response | null) {
+    const data = res?.ok ? await res.json().catch(() => null) : null;
+    if (!Array.isArray(data)) {
+      shelfError = 'Could not read the shelf bags for this day, so roast numbers may be too high. Retry before finishing the day.';
+      return;
+    }
+    shelf = shelfMap(data as ShelfItem[]);
+    shelfError = '';
+  }
+  async function retryShelf() {
+    shelfLoading = true;
+    try { await readShelf(await fetch(`/api/shelf?date=${productionDate}`).catch(() => null)); }
+    finally { shelfLoading = false; }
+  }
   let batchOverrides = $state<Record<string, BatchSize>>({});
   let selectedProductId = $state('');
   let qty = $state(1);
@@ -77,12 +98,13 @@
   });
 
   async function loadData() {
-    const [groupsRes, productsRes, ordersRes, leftoversRes, extrasRes] = await Promise.all([
+    const [groupsRes, productsRes, ordersRes, leftoversRes, extrasRes, shelfRes] = await Promise.all([
       fetch('/api/groups'),
       fetch('/api/products'),
       fetch(`/api/orders?date=${productionDate}`),
       fetch(`/api/leftovers?date=${productionDate}`),
-      fetch(`/api/extra-batches?date=${productionDate}`)
+      fetch(`/api/extra-batches?date=${productionDate}`),
+      fetch(`/api/shelf?date=${productionDate}`).catch(() => null)
     ]);
 
     groups = await groupsRes.json();
@@ -96,6 +118,8 @@
     } else {
       leftovers = {};
     }
+
+    await readShelf(shelfRes);
 
     const extrasData = extrasRes.ok ? await extrasRes.json() : [];
     extras = Array.isArray(extrasData)
@@ -115,6 +139,28 @@
     } catch (err) {
       console.error('Failed to load production day status:', err);
       dayStatus = null;
+    }
+  }
+
+  // A finished day is read-only until it's reopened.
+  const dayLocked = $derived(dayStatus === 'completed');
+  let reopening = $state(false);
+  /** Reopen as the active day, or as scheduled when another day is active. */
+  async function reopenDay() {
+    if (!confirm('Reopen this roast day? Its packaging usage is put back until you finish it again.')) return;
+    reopening = true;
+    try {
+      for (const status of ['active', 'scheduled']) {
+        const res = await fetch(`/api/production-days/${productionDate}`, {
+          method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status })
+        });
+        if (res.ok) break;
+        if (!(res.status === 409 && status === 'active')) { alert((await res.json().catch(() => ({}))).error || 'Could not reopen the day.'); break; }
+      }
+      await loadProductionDayStatus();
+      await loadData();
+    } finally {
+      reopening = false;
     }
   }
 
@@ -146,7 +192,7 @@
     showLeftoverConfirm = true;
   }
 
-  async function confirmFinishRoastDay(closing: Record<string, number>) {
+  async function confirmFinishRoastDay(closing: Record<string, number>, bagged: Record<string, number> = {}) {
     showLeftoverConfirm = false;
 
     try {
@@ -156,7 +202,7 @@
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         // The leftovers confirmed on the finish dialog, keyed as leftoverKey.
-        body: JSON.stringify({ status: 'completed', leftovers: closing })
+        body: JSON.stringify({ status: 'completed', leftovers: closing, bagged })
       });
 
       if (res.ok) {
@@ -181,12 +227,23 @@
     products.filter((p) => p.active && groups.some((g) => g.id === p.group_id && g.active))
   );
 
+  // Shelf bags fill orders first, so only the rest is roasted.
+  const shelfFill = $derived(applyShelf(orders, shelf));
+  const shelfLbsByGroup = $derived.by(() => {
+    const out: Record<string, number> = {};
+    for (const [key, qty] of Object.entries(shelfFill.used)) {
+      const product = products.find((p) => p.id === key.slice(0, key.indexOf('|')));
+      if (product) out[product.group_id] = (out[product.group_id] ?? 0) + qty * Number(product.lbs);
+    }
+    return out;
+  });
+
   // Archived groups never appear in roast requirements, whatever their
   // leftover or orders.
   const plan = $derived(
     groups.filter((g) => g.active).map((g) => ({
       ...g,
-      calc: calcGroup(g, orders, products, leftovers[g.id] ?? 0, batchOverrides, componentLeftovers(g.id, leftovers), extrasFor(g.id))
+      calc: calcGroup(g, shelfFill.orders, products, leftovers[g.id] ?? 0, batchOverrides, componentLeftovers(g.id, leftovers), extrasFor(g.id))
     })).sort((a, b) => {
       switch (sortBy) {
         case 'type':
@@ -323,13 +380,30 @@
     }
   }
 
+  let leftoverError = $state('');
+  /**
+   * Save a carryover edit. If the server refuses it (the day was finished
+   * somewhere else, or the connection dropped), put the saved value back and
+   * say why. A 409 means the day is finished, so reload it locked.
+   */
   async function updateLeftover(groupId: string, value: number, componentId?: string) {
-    leftovers[leftoverKey(groupId, componentId)] = value;
-    await fetch('/api/leftovers', {
+    const key = leftoverKey(groupId, componentId);
+    const before = leftovers[key];
+    leftovers[key] = value;
+    leftoverError = '';
+    const res = await fetch('/api/leftovers', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ group_id: groupId, component_id: componentId, lbs: value })
-    });
+      body: JSON.stringify({ group_id: groupId, component_id: componentId, lbs: value, date: productionDate })
+    }).catch(() => null);
+    if (res?.ok) return;
+    const data = res ? await res.json().catch(() => ({})) : {};
+    if (before === undefined) delete leftovers[key]; else leftovers[key] = before;
+    leftoverError = data.error || 'The carryover was not saved. Check your connection and try again.';
+    if (res?.status === 409) {
+      await loadProductionDayStatus();
+      await loadData();
+    }
   }
 
   function formatProductionDate(dateStr: string) {
@@ -394,10 +468,23 @@
         <button class="active-button" onclick={markAsActive}>Mark as Active</button>
       {/if}
       {#if dayStatus === 'active' || dayStatus === 'scheduled'}
-        <button class="finish-button" onclick={finishRoastDay}>Finish Roast Day</button>
+        <button class="finish-button" onclick={finishRoastDay} disabled={!!shelfError} title={shelfError ? 'Load the shelf bags first' : undefined}>Finish Roast Day</button>
+      {/if}
+      {#if dayLocked}
+        <button class="active-button" onclick={reopenDay} disabled={reopening}>{reopening ? 'Reopening…' : 'Reopen Day'}</button>
       {/if}
     </div>
   </div>
+
+  {#if shelfError}
+    <div class="shelf-error" role="alert">{shelfError} <button type="button" onclick={retryShelf} disabled={shelfLoading}>{shelfLoading ? 'Retrying…' : 'Retry'}</button></div>
+  {/if}
+  {#if leftoverError}
+    <div class="shelf-error leftover-error" role="alert">{leftoverError}</div>
+  {/if}
+  {#if dayLocked}
+    <div class="locked-flag" role="status">This roast day is finished. Its orders, imports and the carryover it started with are locked. Reopen the day to change them.</div>
+  {/if}
 
   {#if archivedBundleLines.length}
     <div class="archived-flag" role="status">
@@ -406,11 +493,11 @@
     </div>
   {/if}
 
-  <CsvImport productionDate={productionDate} onImportComplete={loadData} />
-  <ImportHistory bind:this={importHistory} productionDate={productionDate} onDelete={loadData} />
+  {#if !dayLocked}<CsvImport productionDate={productionDate} onImportComplete={loadData} />{/if}
+  <ImportHistory bind:this={importHistory} productionDate={productionDate} onDelete={loadData} locked={dayLocked} />
 
   <div class="search-and-sort">
-    <button class="add-manual-btn" onclick={openManualAdd}>
+    <button class="add-manual-btn" onclick={openManualAdd} disabled={dayLocked} title={dayLocked ? 'Reopen the day to add products' : undefined}>
       + Add Manual Product
     </button>
     <div class="sort-control">
@@ -443,8 +530,8 @@
                 </button>
               {:else}{group.label}<small>No orders</small>{/if}
             </th>
-            <td role="cell"><span class="mobile-label" aria-hidden="true">Total</span>{formatWeight(calc.totalLbs, $units)}</td>
-            <td role="cell"><span class="mobile-label" aria-hidden="true">Leftover</span><input aria-label="{group.label} leftover ({unitLabel($units)})" type="number" step="0.01" class="leftover-input"
+            <td role="cell"><span class="mobile-label" aria-hidden="true">Total</span>{formatWeight(calc.totalLbs, $units)}{#if shelfLbsByGroup[group.id]}<small class="shelf-note">−{formatWeight(shelfLbsByGroup[group.id], $units)} from shelf</small>{/if}</td>
+            <td role="cell"><span class="mobile-label" aria-hidden="true">Leftover</span><input aria-label="{group.label} leftover ({unitLabel($units)})" type="number" step="0.01" class="leftover-input" disabled={dayLocked}
               value={toUnits(leftovers[group.id] ?? 0, $units).toFixed(2)}
               onchange={(e) => { const lbs = parseWeight(e.currentTarget.value, $units); updateLeftover(group.id, isFinite(lbs) ? lbs : 0); }}
               onwheel={(e) => e.currentTarget.blur()} /></td>
@@ -467,7 +554,7 @@
             <tr role="row" class="component-row" class:idle={calc.totalLbs === 0 && component.extraBatches === 0} class:extra-row={component.extraBatches > 0}>
               <th role="rowheader" scope="row"><span class="branch" aria-hidden="true">{i === calc.components.length - 1 ? '└─' : '├─'}</span>{component.name} <small>{component.pct}%</small></th>
               <td role="cell"><span class="mobile-label" aria-hidden="true">Share</span>{calc.totalLbs > 0 ? formatWeight(component.share, $units) : '—'}</td>
-              <td role="cell"><span class="mobile-label" aria-hidden="true">Leftover</span><input aria-label="{group.label}: {component.name} leftover ({unitLabel($units)})" type="number" step="0.01" class="leftover-input component-leftover"
+              <td role="cell"><span class="mobile-label" aria-hidden="true">Leftover</span><input aria-label="{group.label}: {component.name} leftover ({unitLabel($units)})" type="number" step="0.01" class="leftover-input component-leftover" disabled={dayLocked}
                 value={toUnits(leftovers[leftoverKey(group.id, component.id)] ?? 0, $units).toFixed(2)}
                 onchange={(e) => { const lbs = parseWeight(e.currentTarget.value, $units); updateLeftover(group.id, isFinite(lbs) ? lbs : 0, component.id); }}
                 onwheel={(e) => e.currentTarget.blur()} /></td>
@@ -484,7 +571,7 @@
             <tr role="row" class="order-row">
               <th role="rowheader" scope="row">{product.name} <small>×{order.qty}{order.grind ? ` · Grind: ${order.grind}` : ''}{order.bundle_line_id ? ' · Bundle' : order.import_batch_id?.trim() ? ' · Imported' : ' · Manual'}</small>{#if order.bundle_archived}<span class="flag-tag outline">Archived bundle · {order.bundle_snapshot?.name}</span>{/if}</th>
               <td role="cell"><span class="mobile-label" aria-hidden="true">Order total</span>{formatWeight(product.lbs * order.qty, $units)}</td>
-              <td role="cell" colspan="4"><button class="remove-order" onclick={() => deleteOrder(order.id)} aria-label="Remove {product.name} from production day">Remove</button></td>
+              <td role="cell" colspan="4">{#if !dayLocked}<button class="remove-order" onclick={() => deleteOrder(order.id)} aria-label="Remove {product.name} from production day">Remove</button>{/if}</td>
             </tr>
           {/each}
         </tbody>
@@ -500,6 +587,7 @@
     {products}
     {groups}
     {productionDate}
+    {shelf}
     units={$units}
     batchesNeeded={roastNeeded}
     onClose={() => { showPickList = false; loadData(); }}
@@ -509,6 +597,7 @@
 {#if showReports}
   <Reports
     {orders}
+    {shelf}
     {products}
     {groups}
     {leftovers}
@@ -540,6 +629,9 @@
 {#if showLeftoverConfirm}
   <LeftoverConfirmModal
     groups={plan}
+    {orders}
+    products={activeProducts}
+    allGroups={groups.filter((g) => g.active)}
     units={$units}
     onConfirm={confirmFinishRoastDay}
     onCancel={() => (showLeftoverConfirm = false)}
@@ -667,6 +759,9 @@
     border-color: var(--accent-hover);
   }
 
+  .leftover-error { margin: 0 0 16px; padding: 10px 14px; border: 1px solid var(--danger); color: var(--danger); background: var(--bg-raised); font-size: 12px; }
+  .locked-flag { margin: 0 0 16px; padding: 10px 14px; border: 1px solid var(--border); border-left: 4px solid var(--text); background: var(--bg-raised); font-size: 12px; }
+  .add-manual-btn:disabled { opacity: .5; cursor: not-allowed; }
   .status-badge {
     display: inline-block;
     padding: 3px 8px;
@@ -914,6 +1009,10 @@
   .stepper button:disabled { opacity: .4; }
   .stepper output { min-width: 44px; text-align: center; font-weight: 700; }
   .extra-note { display: block; font-size: 11px; font-weight: 400; color: var(--text-muted); margin-top: 4px; }
+  .shelf-error { margin: 0 0 16px; padding: 10px 14px; border: 1px solid var(--danger); color: var(--danger); background: var(--bg-raised); font-size: 12px; }
+  .shelf-error button { margin-left: 8px; font: inherit; }
+  .finish-button:disabled { opacity: .5; cursor: not-allowed; }
+  .shelf-note { display: block; font-size: 11px; font-weight: 400; color: var(--ok-text); margin-top: 4px; }
   .extra-note.on, .has-extra, .has-extra small { color: var(--flag); }
   .extra-row { background: color-mix(in srgb, var(--flag) 7%, transparent); }
   .extra-error { color: var(--danger); margin: 0 0 8px; }
