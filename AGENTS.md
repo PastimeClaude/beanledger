@@ -2,17 +2,10 @@
 
 ## Pull requests
 
-- Start each independent change from the latest `main` so it can be tested,
-  reviewed, and merged on its own.
-- Stack a pull request only when it needs code from another unmerged PR.
-  Link the prerequisite PR in the description and explain the dependency
-  and merge order. Shared files or potential merge conflicts alone do not
-  justify stacking.
-- Flag likely conflicts in the PR description. Once one PR lands, merge
-  the updated `main` into the other branch, resolve conflicts while
-  preserving both changes, and rerun CI.
-- Keep review fixes in new commits. Don't rewrite history during review
-  unless a reviewer asks, for example to unstack a PR.
-- During review, check the diff against `main` for unrelated unmerged work.
-  If you find any, ask the author to move just the intended changes onto
-  the latest `main` and rerun CI.
+- Use one branch per independent change, starting from the latest `main`.
+- Stack PRs only when one needs code from another. Link the prerequisite
+  and explain why. Ask authors to unstack unrelated changes during review.
+- If a PR conflicts with `main`, merge `main` into the branch, resolve the
+  conflicts, and rerun CI.
+- Add review fixes as new commits. Don't rewrite history during review
+  unless a reviewer asks.
