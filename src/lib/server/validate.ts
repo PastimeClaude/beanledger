@@ -15,11 +15,21 @@ const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 type Body = Record<string, unknown>;
 
-export async function readBody(request: Request): Promise<Body> {
+export class BodyTooLarge extends Error {}
+
+export async function readBody(request: Request, limit?: number): Promise<Body> {
   let body: unknown;
   try {
-    body = await request.json();
-  } catch {
+    if (limit !== undefined) {
+      if (Number(request.headers.get('content-length')) > limit) throw new BodyTooLarge();
+      const bytes = await request.arrayBuffer();
+      if (bytes.byteLength > limit) throw new BodyTooLarge();
+      body = JSON.parse(new TextDecoder().decode(bytes));
+    } else {
+      body = await request.json();
+    }
+  } catch (err) {
+    if (err instanceof BodyTooLarge || (err as {status?: number})?.status === 413) throw new BodyTooLarge();
     throw new ValidationError('Request body must be JSON');
   }
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -141,6 +151,7 @@ export async function handle(what: string, fn: () => Promise<Response>): Promise
   try {
     return await fn();
   } catch (err) {
+    if (err instanceof BodyTooLarge) return json({ error: 'Request too large' }, { status: 413 });
     if (err instanceof ValidationError) {
       return json({ error: err.message }, { status: 400 });
     }

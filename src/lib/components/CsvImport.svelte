@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { MAX_CSV_BYTES, MAX_IMPORT_BYTES, SIZE_ERROR, byteLength } from '$lib/csv/limits';
   import ProductPicker from './ProductPicker.svelte';
   import InfoPopover from './InfoPopover.svelte';
   import type { BundleSnapshot } from '$lib/bundles';
@@ -422,7 +423,16 @@
     loadFile(file);
   }
 
+  let activeReader: FileReader | undefined;
   function loadFile(file: File) {
+    activeReader?.abort();
+    preview = null;
+    filename = '';
+    csvText = '';
+    if (file.size > MAX_CSV_BYTES) {
+      error = SIZE_ERROR;
+      return;
+    }
     if (!file.name.toLowerCase().endsWith('.csv') && file.type !== 'text/csv') {
       error = 'Please drop a CSV file';
       return;
@@ -430,7 +440,7 @@
 
     error = '';
     filename = file.name;
-    const reader = new FileReader();
+    const reader = activeReader = new FileReader();
     reader.onload = (e) => {
       csvText = e.target?.result as string;
     };
@@ -473,6 +483,28 @@
     }
   }
 
+  async function postImport(payload: Record<string, unknown>) {
+    if (byteLength(csvText) > MAX_CSV_BYTES) {
+      error = SIZE_ERROR;
+      return;
+    }
+    const body = JSON.stringify(payload);
+    if (byteLength(body) > MAX_IMPORT_BYTES) {
+      error = SIZE_ERROR;
+      return;
+    }
+    const res = await fetch('/api/orders/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body
+    });
+    if (res.status === 413) {
+      error = SIZE_ERROR;
+      return;
+    }
+    return res;
+  }
+
   async function handlePreview(keepVisible = false) {
     if (!csvText.trim()) {
       error = 'Please upload a CSV file or paste CSV text';
@@ -485,18 +517,14 @@
     if (!keepVisible) preview = null;
 
     try {
-      const res = await fetch('/api/orders/import', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          csvText,
-          productionDate,
-          confirm: false,
-          bundleHandling,
-          formatId: selectedFormatId
-        })
+      const res = await postImport({
+        csvText,
+        productionDate,
+        confirm: false,
+        bundleHandling,
+        formatId: selectedFormatId
       });
-
+      if (!res) return;
       const data = await res.json();
 
       if (!res.ok) {
@@ -550,21 +578,17 @@
     error = '';
 
     try {
-      const res = await fetch('/api/orders/import', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          csvText,
-          productionDate,
-          filename: filename || 'pasted.csv',
-          confirm: true,
-          bundleHandling,
-          bundlePreviewToken,
-          manualMatches,
-          formatId: selectedFormatId
-        })
+      const res = await postImport({
+        csvText,
+        productionDate,
+        filename: filename || 'pasted.csv',
+        confirm: true,
+        bundleHandling,
+        bundlePreviewToken,
+        manualMatches,
+        formatId: selectedFormatId
       });
-
+      if (!res) return;
       const data = await res.json();
 
       if (!res.ok) {
