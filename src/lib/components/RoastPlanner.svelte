@@ -1,11 +1,12 @@
 <script lang="ts">
   import './workspace-actions.css';
   import { onMount } from 'svelte';
-  import type { RoastGroup, Product, Order, BatchOverride, CsvFormat } from '$lib/types';
+  import type { RoastGroup, Product, Order, CsvFormat } from '$lib/types';
   import { STARTER_GRINDS, WHOLE_BEAN } from '$lib/csv/grind';
   import { batchSizeMap, calcGroup, type BatchSize, formatPackageSize, formatWeight, parseWeight, toUnits, unitLabel } from '$lib/calc';
   import { units } from '$lib/stores/units';
   import { componentLeftovers, leftoverKey, splitLeftoverKey } from '$lib/blends';
+  import { plannerInputs } from '$lib/planner-inputs';
   import CsvImport from './CsvImport.svelte';
   import ImportHistory from './ImportHistory.svelte';
   import PickList from './PickList.svelte';
@@ -70,40 +71,35 @@
   let extras = $state<Record<string, number>>({});
   let extraError = $state('');
 
-  onMount(async () => {
-    await loadData();
-    await loadBatchOverrides();
-    await loadProductionDayStatus();
-  });
+  let planLoading = $state(true);
+  let planError = $state('');
+  const unavailable = $derived(planLoading || !!planError);
+  let loadVersion = 0;
+
+  onMount(() => { void loadData(); });
 
   async function loadData() {
-    const [groupsRes, productsRes, ordersRes, leftoversRes, extrasRes] = await Promise.all([
-      fetch('/api/groups'),
-      fetch('/api/products'),
-      fetch(`/api/orders?date=${productionDate}`),
-      fetch(`/api/leftovers?date=${productionDate}`),
-      fetch(`/api/extra-batches?date=${productionDate}`)
-    ]);
-
-    groups = await groupsRes.json();
-    products = await productsRes.json();
-    orders = await ordersRes.json();
-    const leftoversData = await leftoversRes.json();
-
-    // Ensure leftoversData is an array before reducing
-    if (Array.isArray(leftoversData)) {
-      leftovers = leftoversData.reduce((acc, l) => ({ ...acc, [leftoverKey(l.group_id, l.component_id)]: l.lbs }), {});
-    } else {
-      leftovers = {};
+    const version = ++loadVersion;
+    planLoading = true;
+    planError = '';
+    try {
+      const [nextGroups, nextProducts, nextOrders, opening, batches, overrides] = await plannerInputs(productionDate);
+      if (version !== loadVersion) return;
+      groups = nextGroups;
+      products = nextProducts;
+      orders = nextOrders;
+      leftovers = Object.fromEntries(opening.map(l => [leftoverKey(l.group_id, l.component_id), l.lbs]));
+      extras = Object.fromEntries(batches.map(x => [leftoverKey(x.group_id, x.component_id || undefined), x.extra]));
+      batchOverrides = batchSizeMap(overrides);
+      importHistory?.refresh();
+    } catch (err) {
+      if (version === loadVersion) planError = err instanceof Error ? err.message : 'Could not load the roast plan.';
+    } finally {
+      if (version === loadVersion) {
+        await loadProductionDayStatus();
+        if (version === loadVersion) planLoading = false;
+      }
     }
-
-    const extrasData = extrasRes.ok ? await extrasRes.json() : [];
-    extras = Array.isArray(extrasData)
-      ? Object.fromEntries(extrasData.map((x: { group_id: string; component_id: string; extra: number }) => [leftoverKey(x.group_id, x.component_id || undefined), x.extra]))
-      : {};
-
-    // Also refresh import history
-    importHistory?.refresh();
   }
 
   async function loadProductionDayStatus() {
@@ -143,11 +139,13 @@
   }
 
   function finishRoastDay() {
+    if (unavailable) return;
     showLeftoverConfirm = true;
   }
 
   async function confirmFinishRoastDay(closing: Record<string, number>) {
     showLeftoverConfirm = false;
+    if (unavailable) return;
 
     try {
       // Completing the day makes the server commit packaging usage and
@@ -169,12 +167,6 @@
       console.error('Failed to finish roast day:', err);
       alert('Network error while finishing roast day');
     }
-  }
-
-  async function loadBatchOverrides() {
-    const res = await fetch('/api/batch-overrides');
-    const overrides: BatchOverride[] = await res.json();
-    batchOverrides = batchSizeMap(overrides);
   }
 
   const activeProducts = $derived(
@@ -364,12 +356,12 @@
     <div class="header-actions">
       <div class="workspace-actions" role="group" aria-label="Workspace tools">
       <button class="action-button" class:open={showPickList} aria-haspopup="dialog"
-        disabled={orders.length === 0}
+        disabled={unavailable || orders.length === 0}
         onclick={() => showPickList = true}
       >
         Pick List
       </button>
-      <button class="action-button" class:open={showReports} aria-haspopup="dialog" onclick={() => showReports = true}>
+      <button class="action-button" disabled={unavailable} class:open={showReports} aria-haspopup="dialog" onclick={() => showReports = true}>
         Reports
       </button>
       <button class="action-button" class:open={showCatalog} aria-haspopup="dialog" onclick={() => showCatalog = true}>
@@ -394,12 +386,17 @@
         <button class="active-button" onclick={markAsActive}>Mark as Active</button>
       {/if}
       {#if dayStatus === 'active' || dayStatus === 'scheduled'}
-        <button class="finish-button" onclick={finishRoastDay}>Finish Roast Day</button>
+        <button class="finish-button" disabled={unavailable} onclick={finishRoastDay}>Finish Roast Day</button>
       {/if}
     </div>
   </div>
 
-  {#if archivedBundleLines.length}
+  {#if planError}
+    <p role="alert" class="extra-error">{planError} <button onclick={loadData}>Retry</button></p>
+  {:else if planLoading}
+    <p role="status">Loading roast plan…</p>
+  {/if}
+  {#if !unavailable && archivedBundleLines.length}
     <div class="archived-flag" role="status">
       <span class="flag-tag">Archived bundle</span>
       <span>{archivedBundleLines.reduce((n, b) => n + b.count, 0)} order line{archivedBundleLines.reduce((n, b) => n + b.count, 0) === 1 ? '' : 's'} on this roast day came from {archivedBundleLines.map((b) => b.name).join(', ')}, which {archivedBundleLines.length === 1 ? 'is' : 'are'} archived. Expand a flagged coffee to review them.</span>
@@ -410,7 +407,7 @@
   <ImportHistory bind:this={importHistory} productionDate={productionDate} onDelete={loadData} />
 
   <div class="search-and-sort">
-    <button class="add-manual-btn" onclick={openManualAdd}>
+    <button class="add-manual-btn" disabled={unavailable} onclick={openManualAdd}>
       + Add Manual Product
     </button>
     <div class="sort-control">
@@ -424,6 +421,7 @@
   </div>
 
   {#if extraError}<p class="extra-error" role="alert">{extraError}</p>{/if}
+  {#if !unavailable}
   <div class="ledger-scroll" role="region" aria-label="Roast plan" tabindex="0">
     <!-- Explicit roles preserve table semantics when mobile CSS changes display. -->
     <table class="ledger" role="table">
@@ -492,6 +490,7 @@
       <tfoot role="rowgroup"><tr role="row"><th role="rowheader" scope="row">Totals</th><td role="cell"><span class="mobile-label" aria-hidden="true">Total</span>{formatWeight(plan.reduce((sum, g) => sum + g.calc.totalLbs, 0), $units)}</td><td role="cell"></td><td role="cell"><span class="mobile-label" aria-hidden="true">Needed</span>{formatWeight(plan.reduce((sum, g) => sum + g.calc.needed, 0), $units)}</td><td role="cell"></td><td role="cell"><span class="mobile-label" aria-hidden="true">Batches</span>{plan.reduce((sum, g) => sum + g.calc.batchesUp, 0)}{#if plan.some((g) => g.calc.extraBatches > 0)}<small class="extra-note on">+{plan.reduce((sum, g) => sum + g.calc.extraBatches, 0)} extra</small>{/if}</td></tr></tfoot>
     </table>
   </div>
+  {/if}
 </div>
 
 {#if showPickList}
@@ -529,7 +528,7 @@
 {#if showSettings}
   <Settings
     onClose={() => (showSettings = false)}
-    onBatchOverridesChange={loadBatchOverrides}
+    onBatchOverridesChange={loadData}
   />
 {/if}
 
