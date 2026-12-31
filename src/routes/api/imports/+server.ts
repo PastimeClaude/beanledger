@@ -1,6 +1,8 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { query, withTransaction } from '$lib/db';
+import { DayFinishedError } from '$lib/server/validate';
+import { assertDayOpen } from '$lib/server/day-lock';
 
 /**
  * GET /api/imports?date=YYYY-MM-DD
@@ -52,7 +54,25 @@ export const DELETE: RequestHandler = async ({ url, locals }) => {
   }
 
   // Keep source records and expanded orders consistent if deletion fails.
-  await withTransaction(async client => {
+  const finished = await withTransaction(async client => {
+    const tenantId = locals.tenant!.id;
+    // Lock the import and every one of its lines first. A line can have been
+    // moved to another day, so every day the batch touches must be open, and
+    // a move can't land while this runs.
+    const imp = await client.query<{ day: string }>(
+      'SELECT production_date::text AS day FROM imports WHERE id = $1 AND tenant_id = $2 FOR UPDATE',
+      [importId, tenantId]
+    );
+    if (!imp.rows[0]) return false;
+    const lines = await client.query<{ day: string }>(
+      'SELECT production_date::text AS day FROM orders WHERE import_batch_id = $1 AND tenant_id = $2 FOR UPDATE',
+      [importId, tenantId]
+    );
+    const days = [...new Set([imp.rows[0].day, ...lines.rows.map(r => r.day)])].sort();
+    for (const day of days) {
+      try { await assertDayOpen(client, tenantId, day); }
+      catch (err) { if (err instanceof DayFinishedError) return true; throw err; }
+    }
     await client.query(
       'DELETE FROM orders WHERE import_batch_id = $1 AND tenant_id = $2',
       [importId, locals.tenant!.id]
@@ -63,7 +83,9 @@ export const DELETE: RequestHandler = async ({ url, locals }) => {
       'DELETE FROM imports WHERE id = $1 AND tenant_id = $2',
       [importId, locals.tenant!.id]
     );
+    return false;
   });
+  if (finished) return json({ error: new DayFinishedError().message }, { status: 409 });
 
   return json({ success: true });
 };
