@@ -60,12 +60,23 @@ test('bagged overage fills the next roast day by product and grind, for that day
   await modal.getByLabel('Bags of Sure Thing - 2lb Whole Bean').blur();
   await expect(modal.getByRole('tab', { name: /Bagged/ })).toContainText('4 bags');
   await expect(modal.getByRole('button', { name: /Sure Thing/ }).first()).toContainText('4 bags');
+  // 20 lb at 15% loss is 17 lb; 4 × 12oz orders use 3 lb, so 14 lb is left.
+  // 4.25 lb of it is now sealed, so the bulk default drops to 9.75 lb.
+  await modal.getByRole('tab', { name: /Bulk/ }).click();
+  await expect(modal.getByLabel('Sure Thing leftover (lb)')).toHaveValue('9.75');
+  await expect(modal).toContainText('−4.25 lb sealed in bags');
   await modal.getByRole('button', { name: /Finish Roast Day/ }).click();
   await expect.poll(async () => (await (await api.get(`/api/packaging?date=${DAY}`)).json()).day_status).toBe('completed');
 
   const shelf = await (await api.get(`/api/shelf?date=${NEXT}`)).json();
   expect(shelf.map((s: { product_id: string; grind: string | null; qty: number }) => `${s.product_id === twelve.id ? '12oz' : '2lb'}|${s.grind ?? 'WB'}|${s.qty}`).sort())
     .toEqual(['12oz|Espresso|1', '12oz|WB|2', '2lb|WB|1']);
+
+  // Both balances on the next day account for the 14 lb: 9.75 loose and 4.25 sealed.
+  const bulk = ((await (await api.get(`/api/leftovers?date=${NEXT}`)).json()) as { lbs: number }[]).map(r => Number(r.lbs));
+  expect(bulk).toEqual([9.75]);
+  const sealedLbs = shelf.reduce((sum: number, s: { product_id: string; qty: number }) => sum + s.qty * (s.product_id === twelve.id ? 0.75 : 2), 0);
+  expect(sealedLbs).toBeCloseTo(4.25);
 
   // Next day: 6 Whole Bean and 2 Espresso 12oz. No 2lb orders, so that bag goes unused.
   await order(api, twelve.id, 6, NEXT);
@@ -173,4 +184,26 @@ test('a failed shelf read is shown, blocks finishing, and a retry picks up the b
   await expect(page.getByRole('button', { name: 'Finish Roast Day' })).toBeEnabled();
   await expect(row).toContainText('−3.00 lb from shelf');
   await expect(row).toContainText('0.00 lb');
+});
+
+test('a bulk amount the roaster measured is kept as typed, not reduced by the bags', async ({ page }) => {
+  const api = page.request;
+  const { twelve } = await setup(api);
+  await openPlan(page, DAY);
+  await page.getByRole('button', { name: /Finish Roast Day/ }).click();
+  const modal = page.locator('.modal');
+  // Measured first, then two bags counted.
+  await modal.getByLabel('Sure Thing leftover (lb)').fill('12');
+  await modal.getByLabel('Sure Thing leftover (lb)').blur();
+  await modal.getByRole('tab', { name: /Bagged/ }).click();
+  await modal.getByRole('button', { name: /Sure Thing/ }).first().click();
+  await modal.getByRole('button', { name: 'One more Sure Thing - 12oz Whole Bean' }).click();
+  await modal.getByRole('button', { name: 'One more Sure Thing - 12oz Whole Bean' }).click();
+  await modal.getByRole('tab', { name: /Bulk/ }).click();
+  await expect(modal.getByLabel('Sure Thing leftover (lb)')).toHaveValue('12.00');
+  await expect(modal).not.toContainText('sealed in bags');
+  await modal.getByRole('button', { name: /Finish Roast Day/ }).click();
+  await expect.poll(async () => (await (await api.get(`/api/packaging?date=${DAY}`)).json()).day_status).toBe('completed');
+  expect(((await (await api.get(`/api/leftovers?date=${NEXT}`)).json()) as { lbs: number }[]).map(r => Number(r.lbs))).toEqual([12]);
+  expect(await (await api.get(`/api/shelf?date=${NEXT}`)).json()).toEqual([{ product_id: twelve.id, grind: null, qty: 2 }]);
 });

@@ -93,14 +93,42 @@
     entered = { ...entered, [key]: value };
   }
 
-  /** Each row's leftover: what was typed, otherwise the prediction. */
+  // Sealed bags come out of the same roasted coffee as the bulk carryover,
+  // so the weight bagged comes off the predicted bulk. A post-roast blend's
+  // bags come off its blended coffee first, then its components in step with
+  // what each has left. An amount the roaster typed is a measurement and is
+  // never reduced.
+  const sealedLbsByGroup = $derived.by(() => {
+    const out: Record<string, number> = {};
+    for (const [key, qty] of Object.entries(bags)) {
+      const product = productById.get(key.slice(0, key.indexOf('|')));
+      if (product) out[product.group_id] = (out[product.group_id] ?? 0) + qty * Number(product.lbs);
+    }
+    return out;
+  });
+  const defaults = $derived.by(() => {
+    const out: Record<string, number> = {};
+    for (const group of groups) {
+      let sealed = sealedLbsByGroup[group.id] ?? 0;
+      const own = Math.max(0, group.calc.predictedLeftover ?? 0);
+      const fromOwn = Math.min(own, sealed);
+      out[group.id] = own - fromOwn;
+      sealed -= fromOwn;
+      const parts = group.calc.components.map((c) => ({ key: leftoverKey(group.id, c.id), lbs: Math.max(0, c.predictedLeftover ?? 0) }));
+      const pool = parts.reduce((a, p) => a + p.lbs, 0);
+      for (const p of parts) out[p.key] = pool > 0 ? Math.max(0, p.lbs - Math.min(sealed, pool) * (p.lbs / pool)) : p.lbs;
+    }
+    return out;
+  });
+
+  /** Each row's leftover: what was typed, otherwise the prediction less the sealed bags. */
   function finalLeftovers(): Record<string, number> {
     const out: Record<string, number> = {};
     for (const group of groups) {
-      out[group.id] = entered[group.id] ?? Math.max(0, group.calc.predictedLeftover ?? 0);
+      out[group.id] = entered[group.id] ?? defaults[group.id] ?? 0;
       for (const c of group.calc.components) {
         const key = leftoverKey(group.id, c.id);
-        out[key] = entered[key] ?? Math.max(0, c.predictedLeftover ?? 0);
+        out[key] = entered[key] ?? defaults[key] ?? 0;
       }
     }
     return out;
@@ -151,6 +179,7 @@
               {/if}
               <div class="group-label">{group.label}
                 {#if group.calc.blendMethod === 'post'}<span class="method-tag">Post-roast</span><small>Blended, ready to bag</small>{/if}
+                {#if sealedLbsByGroup[group.id] && entered[group.id] === undefined}<small class="sealed-note">−{formatWeight(sealedLbsByGroup[group.id], units)} sealed in bags</small>{/if}
               </div>
             </div>
             <div class="leftover-input-wrapper">
@@ -159,7 +188,7 @@
                 step="0.01"
                 class="leftover-input"
                 aria-label="{group.label} leftover ({unitLabel(units)})"
-                value={toUnits(entered[group.id] ?? group.calc.predictedLeftover ?? 0, units).toFixed(2)}
+                value={toUnits(entered[group.id] ?? defaults[group.id] ?? 0, units).toFixed(2)}
                 onfocus={() => handleFocus(group.id)}
                 onchange={(e) => {
                   const lbs = parseWeight(e.currentTarget.value, units);
@@ -184,7 +213,7 @@
                   step="0.01"
                   class="leftover-input component-input"
                   aria-label="{group.label}: {component.name} leftover ({unitLabel(units)})"
-                  value={toUnits(entered[key] ?? component.predictedLeftover ?? 0, units).toFixed(2)}
+                  value={toUnits(entered[key] ?? defaults[key] ?? 0, units).toFixed(2)}
                   onfocus={() => handleFocus(group.id, component.id)}
                   onchange={(e) => {
                     const lbs = parseWeight(e.currentTarget.value, units);
@@ -315,6 +344,7 @@
     color: var(--text);
   }
 
+  .sealed-note { display: block; font-size: 10px; color: var(--text-muted); }
   .tabs { display: flex; border-bottom: 1px solid var(--border); }
   .tabs button { flex: 1; font-family: var(--font-family); font-size: 12px; padding: 9px; background: none; border: 0; border-bottom: 2px solid transparent; color: var(--text-muted); cursor: pointer; }
   .tabs button[aria-selected='true'] { color: var(--text); border-bottom-color: var(--text); font-weight: 700; }
