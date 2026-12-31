@@ -51,12 +51,18 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
     if (!(await productExists(productId, tenantId))) {
       return json({ error: 'product_id does not name one of your products' }, { status: 400 });
     }
+    const active = optionalBoolean(body, 'active', true);
+    // An active alias must point at a product imports can use, the same rule as creating one.
+    if (active) {
+      const usable = await query('SELECT 1 FROM products p JOIN roast_groups g ON g.id = p.group_id AND g.tenant_id = p.tenant_id WHERE p.id = $1 AND p.tenant_id = $2 AND p.active AND g.active', [productId, tenantId]);
+      if (!usable.rows.length) return json({ error: 'That product or its roast group is archived. Restore it first, or point the alias at an active product.' }, { status: 409 });
+    }
     const result = await query(
       `UPDATE import_aliases
        SET alias_name = $2, product_id = $3, active = $4, updated_at = CURRENT_TIMESTAMP
        WHERE id = $1 AND tenant_id = $5
        RETURNING *`,
-      [requireId(body), requireString(body, 'alias_name'), productId, optionalBoolean(body, 'active', true), tenantId]
+      [requireId(body), requireString(body, 'alias_name'), productId, active, tenantId]
     );
     if (!result.rows[0]) return json({ error: 'Alias not found' }, { status: 404 });
     return json(result.rows[0]);
