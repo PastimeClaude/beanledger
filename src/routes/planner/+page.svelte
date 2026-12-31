@@ -1,8 +1,9 @@
 <script lang="ts">
+  import { localToday } from '$lib/packaging-runout';
   import { page } from '$app/stores';
   import RoastPlanner from '$lib/components/RoastPlanner.svelte';
 
-  $: date = $page.url.searchParams.get('date') || new Date().toISOString().slice(0, 10);
+  $: date = $page.url.searchParams.get('date') || localToday();
 </script>
 
-<RoastPlanner initialDate={date} />
+{#key date}<RoastPlanner initialDate={date} />{/key}
