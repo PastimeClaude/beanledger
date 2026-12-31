@@ -159,7 +159,7 @@ export const DELETE: RequestHandler = async ({ url, locals }) => {
       const outcome = await withTransaction(async (client) => {
         const target = { product: id };
         if (!(await lockForDelete(client, tenantId, target))) return { status: 404, body: { error: 'Product not found' } };
-        const impact = await deleteImpact(client, tenantId, target);
+        const impact = await deleteImpact(client, tenantId, target, { lockDays: true });
         const blocked = blockedReason(impact);
         if (blocked) return { status: 409, body: { error: blocked, code: 'blocked', impact: { ...impact, blocked } } };
         if (impact.fingerprint !== expected) return { status: 409, body: { error: STALE_DELETE, code: 'stale', impact: { ...impact, blocked: null } } };

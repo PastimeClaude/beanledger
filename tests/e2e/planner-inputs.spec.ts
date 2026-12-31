@@ -21,3 +21,79 @@ test('failed and malformed reads block calculations until a complete retry', asy
     await expect(page.locator('.ledger tfoot td:last-child')).toContainText('0');
   }
 });
+
+async function refreshablePlan(page: import('@playwright/test').Page, date: string) {
+  const api = page.request;
+  await api.post('/api/auth/login', { data: TEST_USER });
+  await api.post('/api/production-days', { data: { production_date: date } });
+  const group = await (await api.post('/api/groups', { data: { label: 'Refresh', type: 'single_origin', batch_type: 'standard', roast_loss_pct: 15 } })).json();
+  const product = await (await api.post('/api/products', { data: { name: 'Refresh lb', lbs: 1, group_id: group.id } })).json();
+  await api.post('/api/orders', { data: { product_id: product.id, qty: 6, production_date: date } });
+  await page.goto('/planner?date=' + date);
+  await page.waitForLoadState('networkidle');
+  await expect(page.locator('.ledger')).toBeVisible();
+  // Closing the pick list refreshes the plan.
+  return async () => {
+    await page.getByRole('button', { name: 'Pick List', exact: true }).click();
+    await page.getByRole('button', { name: 'Close pick list' }).click();
+  };
+}
+
+test('a refresh keeps the last good plan on screen with actions held until it finishes', async ({ page }) => {
+  const refresh = await refreshablePlan(page, '2026-11-22');
+  const finish = page.locator('.finish-button');
+  await page.locator('.ledger-scroll').focus();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => (release = resolve));
+  await page.route('**/api/orders?*', async route => { await gate; await route.continue(); }, { times: 1 });
+  await refresh();
+  await expect(finish).toBeDisabled();
+  await expect(page.locator('.ledger')).toBeVisible();
+  await expect(page.getByText('Loading roast plan…')).toHaveCount(0);
+  release();
+  await expect(finish).toBeEnabled();
+  await expect(page.locator('.ledger')).toBeVisible();
+});
+
+test('a refresh with a failed shelf read and another failed input needs both retried', async ({ page }) => {
+  const refresh = await refreshablePlan(page, '2026-11-23');
+  const finish = page.locator('.finish-button');
+  await page.route('**/api/shelf?*', route => route.fulfill({ status: 503, json: { error: 'down' } }));
+  await page.route('**/api/leftovers?*', route => route.fulfill({ status: 503, json: { error: 'down' } }));
+  await refresh();
+  const planAlert = page.getByRole('alert').filter({ hasText: 'Could not load leftovers' });
+  const shelfAlert = page.locator('.shelf-error').filter({ hasText: 'shelf bags' });
+  await expect(planAlert).toBeVisible();
+  await expect(shelfAlert).toBeVisible();
+  // Stale totals are hidden while an input is missing.
+  await expect(page.locator('.ledger')).toHaveCount(0);
+  await expect(finish).toBeDisabled();
+
+  // The shelf comes back first. The plan is still missing leftovers, so Finish waits.
+  await page.unroute('**/api/shelf?*');
+  await shelfAlert.getByRole('button', { name: 'Retry' }).click();
+  await expect(shelfAlert).toHaveCount(0);
+  await expect(planAlert).toBeVisible();
+  await expect(finish).toBeDisabled();
+
+  // Then the plan.
+  await page.unroute('**/api/leftovers?*');
+  await planAlert.getByRole('button', { name: 'Retry' }).click();
+  await expect(planAlert).toHaveCount(0);
+  await expect(page.locator('.ledger')).toBeVisible();
+  await expect(finish).toBeEnabled();
+
+  // And the other way round: the plan comes back while the shelf is still down.
+  await page.route('**/api/shelf?*', route => route.fulfill({ status: 503, json: { error: 'down' } }));
+  await page.route('**/api/leftovers?*', route => route.fulfill({ status: 503, json: { error: 'down' } }));
+  await refresh();
+  await expect(planAlert).toBeVisible();
+  await page.unroute('**/api/leftovers?*');
+  await planAlert.getByRole('button', { name: 'Retry' }).click();
+  await expect(page.locator('.ledger')).toBeVisible();
+  await expect(shelfAlert).toBeVisible();
+  await expect(finish).toBeDisabled();
+  await page.unroute('**/api/shelf?*');
+  await shelfAlert.getByRole('button', { name: 'Retry' }).click();
+  await expect(finish).toBeEnabled();
+});

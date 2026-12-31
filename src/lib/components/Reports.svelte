@@ -4,6 +4,7 @@
   import type { Order, PackagingType, Product, RoastGroup, UntrackedPackagingRequirement } from '$lib/types';
   import { formatRunoutDate, isLowStock, localToday } from '$lib/packaging-runout';
   import { type BatchSize, calcGroup, formatPackageSizeGrams, formatWeight } from '$lib/calc';
+  import { applyShelfByDay, shelfMap, type ShelfItem } from '$lib/shelf';
 
   let {
     orders,
@@ -12,6 +13,7 @@
     leftovers,
     batchOverrides = {},
     productionDate,
+    shelf = {},
     units,
     onClose
   }: {
@@ -24,6 +26,8 @@
      *  would disagree with the planner. */
     batchOverrides?: Record<string, BatchSize>;
     productionDate: string;
+    /** The planner's shelf for productionDate, by shelfKey */
+    shelf?: Record<string, number>;
     units: 'lbs' | 'kg';
     onClose: () => void;
   } = $props();
@@ -36,6 +40,9 @@
   let untrackedPackaging = $state<UntrackedPackagingRequirement[]>([]);
   let packagingStatus = $state<string | null>(null);
   let lowStockWeeks = $state(2);
+  // Shelf bags per roast day in a date range. Each day uses only its own shelf.
+  let rangeShelf = $state<Record<string, Record<string, number>> | null>(null);
+  let shelfError = $state('');
 
   // Reports can open before the planner finishes loading its orders.
   // Keep the default report current without replacing an explicit date range.
@@ -82,7 +89,7 @@
 
       const res = await fetch(`/api/orders?${params}`);
       rangeOrders = await res.json();
-      await fetchPackagingReport();
+      await Promise.all([fetchRangeShelf(), fetchPackagingReport()]);
     } catch (err) {
       console.error('Failed to fetch orders:', err);
       rangeOrders = orders;
@@ -91,9 +98,28 @@
     }
   }
 
+  /** Read the shelf for every day in the range. A failed read is shown, not counted as zero. */
+  async function fetchRangeShelf() {
+    shelfError = '';
+    const days = [...new Set(rangeOrders.map((o) => o.production_day ?? String(o.production_date).slice(0, 10)))];
+    try {
+      const entries = await Promise.all(days.map(async (day) => {
+        const res = await fetch(`/api/shelf?date=${day}`);
+        if (!res.ok) throw new Error(day);
+        return [day, shelfMap((await res.json()) as ShelfItem[])] as const;
+      }));
+      rangeShelf = Object.fromEntries(entries);
+    } catch {
+      rangeShelf = null;
+      shelfError = 'Could not read shelf bags for this range, so batches and green coffee may be too high.';
+    }
+  }
+
   function clearDateRange() {
     dateFrom = '';
     dateTo = '';
+    rangeShelf = null;
+    shelfError = '';
     rangeOrders = orders;
     fetchPackagingReport();
   }
@@ -121,17 +147,27 @@
     Array.from(ordersByDate.keys()).sort((a, b) => b.localeCompare(a))
   );
 
+  // Roasting uses orders after shelf bags. Ordered totals stay gross.
+  const shelfByDay = $derived(dateFrom || dateTo ? (rangeShelf ?? {}) : { [productionDate]: shelf });
+  const roastOrders = $derived(applyShelfByDay(rangeOrders.map((o) => (dateFrom || dateTo) ? o : { ...o, production_day: productionDate }), shelfByDay).orders);
+  const lbsOf = (list: Order[], groupId: string) =>
+    list.reduce((sum, o) => { const p = products.find((x) => x.id === o.product_id); return p && p.group_id === groupId ? sum + o.qty * Number(p.lbs) : sum; }, 0);
   const plan = $derived(
-    groups.map((g) => ({
-      ...g,
-      calc: calcGroup(g, rangeOrders, products, leftovers[g.id] ?? 0, batchOverrides, componentLeftovers(g.id, leftovers))
-    }))
+    groups.map((g) => {
+      const gross = lbsOf(rangeOrders, g.id);
+      return {
+        ...g,
+        grossLbs: gross,
+        shelfLbs: gross - lbsOf(roastOrders, g.id),
+        calc: calcGroup(g, roastOrders, products, leftovers[g.id] ?? 0, batchOverrides, componentLeftovers(g.id, leftovers))
+      };
+    })
   );
 
   const roastNeeded = $derived(plan.filter((g) => g.calc.needed > 0));
 
   const totalBatches = $derived(roastNeeded.reduce((s, g) => s + g.calc.batchesUp, 0));
-  const totalOrdered = $derived(plan.reduce((s, g) => s + g.calc.totalLbs, 0));
+  const totalOrdered = $derived(plan.reduce((s, g) => s + g.grossLbs, 0));
   const totalGreen = $derived(
     roastNeeded.reduce((s, g) => s + g.calc.greenRoasted, 0)
   );
@@ -171,6 +207,9 @@
     </div>
 
     <div class="modal-body">
+      {#if shelfError}
+        <p class="shelf-error" role="alert">{shelfError} <button type="button" onclick={fetchRangeShelf}>Retry</button></p>
+      {/if}
       <!-- Overview Stats -->
       <div class="stats-grid">
         <div class="stat-card">
@@ -209,7 +248,7 @@
               {#each roastNeeded as group}
                 <tr>
                   <td>{group.label}</td>
-                  <td>{formatWeight(group.calc.totalLbs, units)}</td>
+                  <td>{formatWeight(group.grossLbs, units)}{#if group.shelfLbs > 0.0001}<small class="shelf-note">−{formatWeight(group.shelfLbs, units)} from shelf</small>{/if}</td>
                   <td>{formatWeight(leftovers[group.id] ?? 0, units)}</td>
                   <td>{formatWeight(group.calc.needed, units)}</td>
                   <td class="batch-cell">{group.calc.batchesUp}</td>
@@ -278,6 +317,9 @@
 </div>
 
 <style>
+  .shelf-error { color: var(--danger); font-size: 12px; margin: 0 0 12px; }
+  .shelf-error button { margin-left: 8px; font: inherit; }
+  .shelf-note { display: block; font-size: 11px; color: var(--ok-text); }
   th.weeks-left, td.weeks-left { text-align: center !important; }
   .muted-cell { color: var(--text-muted); }
   .modal-backdrop {
