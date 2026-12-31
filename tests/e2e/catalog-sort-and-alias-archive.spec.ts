@@ -92,3 +92,31 @@ test('aliases have an archive tab, and restoring needs an active product', async
   // Editing an archived alias without restoring it still works.
   expect((await api.put('/api/aliases', { data: { ...sub, alias_name: 'Subscription B (old)', active: false } })).ok()).toBe(true);
 });
+
+test('alias search stays inside the current tab, and select-all takes only those rows', async ({ page }) => {
+  const api = page.request;
+  await setup(api);
+  const aliases: { id: string; alias_name: string }[] = await (await api.get('/api/aliases')).json();
+  const b = aliases.find(a => a.alias_name === 'Subscription B')!;
+  await api.put('/api/aliases', { data: { ...b, active: false } });
+  await openCatalog(page, /^Aliases \(/);
+  await page.getByPlaceholder('Search aliases...').fill('Subscription');
+  const names = () => page.locator('.table-container tbody tr td:nth-child(2)').allInnerTexts();
+  await expect(page.locator('.table-container tbody tr')).toHaveCount(2);
+  expect((await names()).sort()).toEqual(['Subscription A', 'Subscription C']);
+
+  // Switch tabs with the search still in place.
+  await page.getByRole('button', { name: 'Archived', exact: true }).click();
+  await expect(page.getByPlaceholder('Search aliases...')).toHaveValue('Subscription');
+  await expect(page.locator('.table-container tbody tr')).toHaveCount(1);
+  expect(await names()).toEqual(['Subscription B']);
+  await page.getByLabel('Select all visible aliases').check();
+  await expect(page.locator('.bulk-bar')).toContainText('1 selected');
+
+  await page.getByRole('button', { name: 'Active', exact: true }).click();
+  await expect(page.locator('.bulk-bar')).toHaveCount(0);
+  await page.getByLabel('Select all visible aliases').check();
+  await expect(page.locator('.bulk-bar')).toContainText('2 selected');
+  await expect(page.getByLabel('Select alias Subscription A')).toBeChecked();
+  await expect(page.getByLabel('Select alias Subscription C')).toBeChecked();
+});

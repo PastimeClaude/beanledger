@@ -148,7 +148,7 @@
 
   const filteredAliases = $derived(
     aliasSearch.trim()
-      ? aliases.filter(a => {
+      ? visibleAliases.filter(a => {
           const query = aliasSearch.toLowerCase();
           const productName = products.find(p => p.id === a.product_id)?.name.toLowerCase() || '';
           return (
