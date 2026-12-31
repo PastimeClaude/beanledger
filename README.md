@@ -595,3 +595,14 @@ bundle schedules and packaging forecasts use the browser’s local calendar.
 An explicitly chosen date stays fixed. API clients should pass their local
 YYYY-MM-DD as `today` to the bundles and packaging endpoints. Both default
 to UTC when the client supplies no date.
+
+### CSV upload limits
+
+Files and pasted CSV accept up to 2 MiB (2,097,152 UTF-8 bytes) before
+trimming. Preview and confirmation each allow 5 MiB (5,242,880 bytes)
+for the complete JSON body, including escaping, mappings and metadata.
+Split larger imports into batches with a header in each file.
+
+Run the Node adapter with `BODY_SIZE_LIMIT=5M` and allow at least that
+much request data in the reverse proxy. The adapter setting affects all
+routes. Its default of 512 KiB can reject imports before validation.

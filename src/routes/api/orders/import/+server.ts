@@ -13,13 +13,16 @@ import { bundleNameKey, bundleLineName, revisionFor, expandBundle, type BundleSn
 import { handle, readBody, requireString, requireDate, optionalId, optionalString, ValidationError } from '$lib/server/validate';
 import type { Product, ImportAlias, CsvFormat } from '$lib/types';
 
-const MAX_CSV_BYTES = 2 * 1024 * 1024;
+import { MAX_CSV_BYTES, MAX_IMPORT_BYTES, SIZE_ERROR, byteLength } from '$lib/csv/limits';
 
 export const POST: RequestHandler = async ({ request, locals }) => {
   if (!locals.tenant) return json({ error: 'Unauthorized' }, { status: 401 });
   const tenantId = locals.tenant.id;
   return handle('Import orders', async () => {
-    const body = await readBody(request);
+    const body = await readBody(request, MAX_IMPORT_BYTES);
+    if (typeof body.csvText === 'string' && byteLength(body.csvText) > MAX_CSV_BYTES) {
+      return json({ error: SIZE_ERROR }, { status: 413 });
+    }
     const csvText = requireString(body, 'csvText', MAX_CSV_BYTES);
     const productionDate = requireDate(body, 'productionDate');
     const bundleHandling = body.bundleHandling === 'components' ? 'components' : 'expand';

@@ -16,6 +16,7 @@
   import Settings from './Settings.svelte';
   import LeftoverConfirmModal from './LeftoverConfirmModal.svelte';
   import ProductPicker from './ProductPicker.svelte';
+  import CompletionOrders from './CompletionOrders.svelte';
   import Packaging from './Packaging.svelte';
 
   interface Props {
@@ -493,6 +494,7 @@
     </div>
   {/if}
 
+  {#if dayStatus === 'completed'}<CompletionOrders date={productionDate} />{/if}
   {#if !dayLocked}<CsvImport productionDate={productionDate} onImportComplete={loadData} />{/if}
   <ImportHistory bind:this={importHistory} productionDate={productionDate} onDelete={loadData} locked={dayLocked} />
 

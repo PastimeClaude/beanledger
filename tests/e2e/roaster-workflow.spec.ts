@@ -142,7 +142,7 @@ test('roaster journey: catalog → custom CSV → roast → inventory → archiv
     await expect(bagRow.getByRole('cell')).toHaveText(['Workflow shared bag', '10.9 oz', '100', '7', '93', /^(\d+(\.\d)?|—)$/, /^([A-Z][a-z]{2} \d{1,2}, \d{4}|No use yet)$/]);
     expect((await (await page.request.get(`/api/orders?date=${date}`)).json())).toHaveLength(2);
     const snapshot = await (await page.request.get(`/api/snapshots?date=${date}`)).json();
-    expect(snapshot.summary.orders).toEqual(expect.arrayContaining([{product_name:'Workflow House - 10.9oz',qty:4}]));
+    expect(snapshot.summary.orders).toEqual(expect.arrayContaining([{product_name:'Workflow House - 10.9oz',qty:4,grind:null}]));
     await closeModal();
   });
 
