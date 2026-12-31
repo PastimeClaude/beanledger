@@ -13,6 +13,10 @@ export type DeleteImpact = {
   /** Bundles imported with one of the products, by name. Deleting would take
    *  those component orders out of an imported bundle, so these block too. */
   bundle_imports: string[];
+  /** Finished roast days with orders for these products, or (for a group)
+   *  its extra batches, oldest first. A finished day is locked, so these
+   *  block until the days are reopened. */
+  finished_days: string[];
   /** Identifies exactly which products and orders the numbers above cover.
    *  A delete must send it back, so nothing that arrived after the dialog
    *  opened is removed without being shown. */
@@ -55,7 +59,12 @@ async function lockOrders(client: Client, tenantId: string, ids: string[]) {
   if (ids.length) await client.query('SELECT id FROM orders WHERE tenant_id = $1 AND product_id = ANY($2::text[]) ORDER BY id FOR UPDATE', [tenantId, ids]);
 }
 
-export async function deleteImpact(client: Client, tenantId: string, target: DeleteTarget): Promise<DeleteImpact> {
+/**
+ * lockDays: inside a delete, take a share lock on the finished-day rows so a
+ * day can't finish between this check and the cascade (finishing holds the
+ * row FOR UPDATE).
+ */
+export async function deleteImpact(client: Client, tenantId: string, target: DeleteTarget, { lockDays = false } = {}): Promise<DeleteImpact> {
   const ids = await productIds(client, tenantId, target, false);
   const orders = ids.length
     ? (await client.query<{ id: string; production_date: string; qty: number; bundle_line_id: string | null }>(
@@ -92,6 +101,24 @@ export async function deleteImpact(client: Client, tenantId: string, target: Del
         [tenantId, ids]
       )).rows.map((r) => r.name)
     : [];
+  // A group's extra batches cascade with it, so their days count too, even
+  // a day with no orders for the group. Deleting one product leaves the
+  // group's extras alone.
+  const extraDays = 'group' in target
+    ? (await client.query<{ day: string }>(
+        'SELECT DISTINCT production_date::text AS day FROM extra_batches WHERE tenant_id = $1 AND group_id = $2',
+        [tenantId, target.group]
+      )).rows.map((r) => r.day)
+    : [];
+  const days = [...new Set([...orders.map((o) => o.production_date), ...extraDays])].sort();
+  const dayRows = days.length
+    ? (await client.query<{ day: string; status: string }>(
+        `SELECT production_date::text AS day, status FROM production_days
+         WHERE tenant_id = $1 AND production_date = ANY($2::date[]) ORDER BY production_date${lockDays ? ' FOR SHARE' : ''}`,
+        [tenantId, days]
+      )).rows
+    : [];
+  const finishedDays = dayRows.filter((r) => r.status === 'completed').map((r) => r.day);
   // Every order's date and quantity count, so moving or resizing one after
   // the dialog opened is a change that needs a fresh confirmation.
   const fingerprint = createHash('sha256')
@@ -104,12 +131,17 @@ export async function deleteImpact(client: Client, tenantId: string, target: Del
     products: 'group' in target ? ids.length : 0,
     bundles,
     bundle_imports: bundleImports,
+    finished_days: finishedDays,
     fingerprint
   };
 }
 
 /** Plain-words reason a delete is blocked, or null when it can go ahead. */
 export function blockedReason(impact: DeleteImpact): string | null {
+  if (impact.finished_days.length) {
+    const n = impact.finished_days.length;
+    return `It has orders or extra batches on ${n === 1 ? 'a finished roast day' : `${n} finished roast days`} (${impact.finished_days.join(', ')}). Finished days are locked, so reopen ${n === 1 ? 'that day' : 'those days'} first, or archive it instead.`;
+  }
   if (impact.bundle_imports.length) {
     const names = impact.bundle_imports.map((n) => `“${n}”`).join(', ');
     return `It was imported as part of ${names}. Deleting it would pull it out of ${impact.bundle_imports.length === 1 ? 'that bundle' : 'those bundles'} on past roast days. Delete those bundle imports from their roast days first, or archive it instead.`;

@@ -586,3 +586,12 @@ Bundles have Active/Archived views. Unused bundles can be deleted; bundles with
 retained import lines must be archived to preserve orders. Archived source bundles
 are identified on the roast plan. Deleting import history can make a bundle
 eligible for deletion again.
+
+### Roast day dates
+
+BeanLedger has no workspace time zone setting. Use the roastery’s time zone
+on the device running the planner. New days, the planner without a date,
+bundle schedules and packaging forecasts use the browser’s local calendar.
+An explicitly chosen date stays fixed. API clients should pass their local
+YYYY-MM-DD as `today` to the bundles and packaging endpoints. Both default
+to UTC when the client supplies no date.

@@ -40,3 +40,27 @@ test('manual leftovers survive before the first completed day, and after it', as
   res = await page.request.get('/api/leftovers?date=2026-10-03');
   expect(await res.json()).toEqual([{ group_id: groupId, lbs: 3.25, tenant_id: expect.any(String) }]);
 });
+
+test('opening corrections are consumed once and explicit closing measurements win', async ({ page }) => {
+  const api = page.request;
+  await api.post('/api/auth/login', {data: TEST_USER});
+  const group = await (await api.post('/api/groups', {data:{label:'Carry', batch_type:'standard', roast_loss_pct:0, type:'single_origin'}})).json();
+  const product = await (await api.post('/api/products', {data:{name:'Carry lb', lbs:1, group_id:group.id}})).json();
+  const correct = (lbs:number) => api.post('/api/leftovers',{data:{group_id:group.id,lbs}});
+  const finish = async (date:string, closing?:number) => {
+    await api.post('/api/production-days',{data:{production_date:date}});
+    const leftovers = closing === undefined ? undefined : {[group.id]:closing};
+    expect((await api.patch('/api/production-days/'+date,{data:{status:'completed',leftovers}})).ok()).toBe(true);
+  };
+  const opening = async (date:string) => (await (await api.get('/api/leftovers?date='+date)).json())[0].lbs;
+  await correct(4);
+  await finish('2026-10-01',8);
+  expect(await opening('2026-10-02')).toBe(8);
+  await api.post('/api/orders',{data:{production_date:'2026-10-02',product_id:product.id,qty:6}});
+  await finish('2026-10-02');
+  expect(await opening('2026-10-03')).toBe(2);
+  await correct(5);
+  expect(await opening('2026-10-03')).toBe(5);
+  await finish('2026-10-03',0);
+  expect(await (await api.get('/api/leftovers?date=2026-10-04')).json()).toEqual([]);
+});
