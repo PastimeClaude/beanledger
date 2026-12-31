@@ -47,16 +47,9 @@ export async function writeCompletionSnapshot(
   const leftoverIn: Record<string, number> = {};
   for (const row of leftovers) leftoverIn[leftoverKey(row.group_id, row.component_id)] = row.lbs;
 
-  // Without a confirmed closing amount, a manual row is the carryover the
-  // day was given. For a group with no sealed bags it still stands as the
-  // closing amount, as before. For a group with sealed bags it's an opening
-  // balance, already counted in the prediction, so the calculated default
-  // wins.
-  const manual = await client.query<{ group_id: string; component_id: string; lbs: number }>(
-    'SELECT group_id, component_id, lbs FROM leftovers WHERE tenant_id = $1',
-    [tenantId]
-  );
-  const manualMap = new Map(manual.rows.map((row) => [leftoverKey(row.group_id, row.component_id), Number(row.lbs)]));
+  // Opening corrections are already included in leftoverIn (as in #28). Only
+  // measurements sent at completion override the calculated closing balance,
+  // including an explicit zero.
 
   const calcs = groups.rows.map((group) => ({
     group,
@@ -66,10 +59,9 @@ export async function writeCompletionSnapshot(
       Object.fromEntries(extraRows.rows.filter((x) => x.group_id === group.id).map((x) => [x.component_id || group.id, x.extra]))
     )
   }));
-  // Bags sealed today come out of the predicted carryover, the same way the
-  // finish dialog shows it. A confirmed or manually entered amount is a
-  // measurement and is kept as it is.
-  const { defaults, sealedLbs } = sealedDefaults(
+  // The calculated closing balance: the predicted carryover with today's
+  // sealed bags taken out, the same way the finish dialog shows it.
+  const { defaults } = sealedDefaults(
     calcs.map(({ group, calc }) => ({ id: group.id, predictedLeftover: calc.predictedLeftover, components: calc.components.map((c) => ({ id: c.id, pct: c.pct, predictedLeftover: c.predictedLeftover })) })),
     products.rows, bagged ?? {}
   );
@@ -83,16 +75,7 @@ export async function writeCompletionSnapshot(
         finalLeftovers[key] = confirmed;
         continue;
       }
-      if ((sealedLbs[group.id] ?? 0) > 0) {
-        finalLeftovers[key] = defaults[key] ?? 0;
-        continue;
-      }
-      const entered = manualMap.get(key);
-      if (entered !== undefined) {
-        finalLeftovers[key] = entered;
-      } else if ((defaults[key] ?? 0) > 0) {
-        finalLeftovers[key] = defaults[key];
-      }
+      if ((defaults[key] ?? 0) > 0) finalLeftovers[key] = defaults[key];
     }
   }
 
