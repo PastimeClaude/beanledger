@@ -67,3 +67,67 @@ test('rows with no quantity block the import until the operator chooses to skip 
   await csv.getByRole('button', { name: 'Preview Import' }).click();
   await expect(csv.locator('.error')).toContainText('have no quantity');
 });
+
+test('an offer to skip rows is withdrawn when the text or format changes, and comes back for what is checked next', async ({ page }) => {
+  const api = page.request;
+  await api.post('/api/auth/login', { data: TEST_USER });
+  const productionDate = '2026-10-04';
+  await api.post('/api/production-days', { data: { production_date: productionDate } });
+  const group = await (await api.post('/api/groups', { data: { label: 'House', batch_type: 'standard', type: 'single_origin', roast_loss_pct: 15 } })).json();
+  await api.post('/api/products', { data: { name: 'House', lbs: 0.75, group_id: group.id } });
+  const sent: unknown[] = [];
+  page.on('request', r => { if (r.url().endsWith('/api/orders/import')) sent.push(r.postDataJSON()); });
+  await page.goto('/planner?date=' + productionDate);
+  await page.waitForLoadState('networkidle');
+  const csv = page.locator('.csv-import');
+  const textarea = csv.locator('textarea');
+  const preview = csv.getByRole('button', { name: 'Preview Import' });
+
+  const first = 'Item - Name,Item - Qty\nHouse,2\nKenya,0';
+  await textarea.fill(first);
+  await preview.click();
+  const skipOne = csv.getByRole('button', { name: 'Skip this row and preview again' });
+  await expect(skipOne).toBeVisible();
+
+  // Editing the text before skipping withdraws the offer.
+  await textarea.fill(first + '\nDecaf,0');
+  await expect(skipOne).toHaveCount(0);
+  await expect(csv.getByRole('button', { name: /^Skip / })).toHaveCount(0);
+
+  // A fresh preview checks the new text and offers both rows.
+  await preview.click();
+  await expect(csv.locator('.error')).toContainText('CSV records 3 and 4 have no quantity');
+  const skipTwo = csv.getByRole('button', { name: 'Skip these 2 rows and preview again' });
+  await expect(skipTwo).toBeVisible();
+  // Nothing was ever sent with permission to skip.
+  expect(sent.every(b => (b as { skipEmptyQuantities?: boolean }).skipEmptyQuantities !== true)).toBe(true);
+
+  await skipTwo.click();
+  await expect(page.getByRole('status').filter({ hasText: 'Skipping 2 rows with no quantity: records 3, 4.' })).toBeVisible();
+  expect((sent.at(-1) as { skipEmptyQuantities?: boolean; csvText: string })).toMatchObject({ skipEmptyQuantities: true, csvText: first + '\nDecaf,0' });
+
+  // Replacing the text, even with a file, withdraws the permission too.
+  await csv.locator('input[type=file]').setInputFiles({ name: 'next.csv', mimeType: 'text/csv', buffer: Buffer.from(first) });
+  await expect(textarea).toHaveValue(first);
+  await preview.click();
+  await expect(csv.locator('.error')).toContainText('CSV record 3 has quantity "0"');
+  expect((sent.at(-1) as { skipEmptyQuantities?: boolean }).skipEmptyQuantities).toBe(false);
+});
+
+test('changing the format withdraws an offer to skip rows', async ({ page }) => {
+  const api = page.request;
+  await api.post('/api/auth/login', { data: TEST_USER });
+  const productionDate = '2026-10-05';
+  await api.post('/api/production-days', { data: { production_date: productionDate } });
+  await api.post('/api/csv-formats', { data: { name: 'Alpha', config: { productNameColumn: 'Name', quantityColumn: 'Qty' } } });
+  const beta = await (await api.post('/api/csv-formats', { data: { name: 'Beta', config: { productNameColumn: 'Name', quantityColumn: 'Qty' } } })).json();
+  await page.goto('/planner?date=' + productionDate);
+  await page.waitForLoadState('networkidle');
+  const csv = page.locator('.csv-import');
+  await csv.locator('textarea').fill('Name,Qty\nHouse,2\nKenya,0');
+  await csv.getByRole('button', { name: 'Preview Import' }).click();
+  const skip = csv.getByRole('button', { name: 'Skip this row and preview again' });
+  await expect(skip).toBeVisible();
+  await csv.locator('#format-select').selectOption(beta.id);
+  await expect(skip).toHaveCount(0);
+});

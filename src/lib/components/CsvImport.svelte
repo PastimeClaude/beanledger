@@ -32,14 +32,20 @@
   let bundleErrors = $state<{record:number;name:string;error:string}[]>([]);
   let skippedBundles = $state<{record:number;name:string}[]>([]);
   // Rows with a blank or 0 quantity block the import until the operator
-  // chooses to skip them. The choice holds only for the text it was made on.
-  let emptyRecords = $state<number[]>([]);
-  let skipEmptyFor = $state<string | null>(null);
+  // chooses to skip them. The offer and the choice are both tied to the CSV
+  // text and format the server checked: editing the text, loading another
+  // file or picking another format withdraws them until a fresh preview.
+  type QuantityInput = { text: string; formatId: string };
+  let emptyOffer = $state<(QuantityInput & { records: number[] }) | null>(null);
+  let skipEmptyFor = $state<QuantityInput | null>(null);
   let skippedEmpty = $state<number[]>([]);
-  const skipEmptyQuantities = $derived(skipEmptyFor !== null && skipEmptyFor === csvText);
+  const sameInput = (input: QuantityInput | null) => !!input && input.text === csvText && input.formatId === selectedFormatId;
+  const emptyRecords = $derived(emptyOffer && sameInput(emptyOffer) ? emptyOffer.records : []);
+  const skipEmptyQuantities = $derived(sameInput(skipEmptyFor));
   function skipEmptyRows() {
-    skipEmptyFor = csvText;
-    emptyRecords = [];
+    if (!emptyOffer || !sameInput(emptyOffer)) return;
+    skipEmptyFor = { text: emptyOffer.text, formatId: emptyOffer.formatId };
+    emptyOffer = null;
     void handlePreview();
   }
   let bundlePreviewToken = $state('');
@@ -500,6 +506,7 @@
     // A refresh after answering a grind question keeps the table in place.
     if (!keepVisible) preview = null;
 
+    const sent: QuantityInput = { text: csvText, formatId: selectedFormatId };
     try {
       const res = await fetch('/api/orders/import', {
         method: 'POST',
@@ -516,10 +523,10 @@
 
       const data = await res.json();
 
-      emptyRecords = [];
+      emptyOffer = null;
       if (!res.ok) {
         error = data.error || 'Preview failed';
-        if (data.code === 'empty_quantities') emptyRecords = data.records ?? [];
+        if (data.code === 'empty_quantities') emptyOffer = { ...sent, records: data.records ?? [] };
         return;
       }
       skippedEmpty = data.skippedEmpty ?? [];
@@ -569,6 +576,7 @@
     loading = true;
     error = '';
 
+    const sent: QuantityInput = { text: csvText, formatId: selectedFormatId };
     try {
       const res = await fetch('/api/orders/import', {
         method: 'POST',
@@ -590,7 +598,7 @@
 
       if (!res.ok) {
         error = data.error || 'Import failed';
-        if (data.code === 'empty_quantities') emptyRecords = data.records ?? [];
+        if (data.code === 'empty_quantities') emptyOffer = { ...sent, records: data.records ?? [] };
         return;
       }
 
