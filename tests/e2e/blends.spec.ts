@@ -88,7 +88,8 @@ test('post-roast blend: component leftovers, pick list branches and the day snap
   const next = await (await page.request.get('/api/leftovers?date=2026-11-11')).json();
   const find = (id: string) => next.find((r: { component_id?: string }) => r.component_id === id);
   expect(find(colombia.id).lbs).toBeCloseTo(0.2, 5);
-  expect(find(brazil.id).lbs).toBe(3);
+  // 3 lb opening plus 34 roasted minus 28 used.
+  expect(find(brazil.id).lbs).toBeCloseTo(9, 5);
 });
 
 test('roast group form builds a post-roast blend', async ({ page }) => {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { localToday } from '$lib/packaging-runout';
   import './workspace-actions.css';
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
@@ -21,7 +22,7 @@
   let loading = $state(false);
   let error = $state('');
   let showNewDayModal = $state(false);
-  let newDayDate = $state(new Date().toISOString().slice(0, 10));
+  let newDayDate = $state(localToday());
   let activeDay: ProductionDay | null = $state(null);
   let showCatalog = $state(false);
   let catalogInitialTab = $state<'products' | 'formats'>('products');
@@ -70,7 +71,7 @@
   async function startNewDay() {
     error = '';
     // Reset date to today
-    newDayDate = new Date().toISOString().slice(0, 10);
+    newDayDate = localToday();
 
     // Check if there's an active day
     if (activeDay) {

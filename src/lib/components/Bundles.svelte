@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { localToday } from '$lib/packaging-runout';
   import ProductPicker from './ProductPicker.svelte';
   import { onMount } from 'svelte';
   import { bundleLineName, quantityWord, cycleLabel, latestLineups, lineupWindow, planningWindows, type Bundle, type BundleRevision } from '$lib/bundles';
@@ -9,7 +10,7 @@
   let bundles = $state<Bundle[]>([]);
   let products = $state<Product[]>([]);
   let groups = $state<RoastGroup[]>([]);
-  let today = $state(new Date().toISOString().slice(0,10));
+  let today = $state(localToday());
   let sizeFilter = $state('all');
   let current = $state('');
   let next = $state('');
@@ -31,7 +32,7 @@
   const SLOT_CHOICES = [1,2,3,4,5];
   const maxSlots = (qty: 'bags'|'packs') => qty==='bags' ? 5 : 20;
   let editor = $state<null|'new'|'edit'>(null);
-  let draft = $state<Draft>({ name:'', line:'', slots:1, mode:'rotating', qty:'bags', cadence:'w2', start:new Date().toISOString().slice(0,10) });
+  let draft = $state<Draft>({ name:'', line:'', slots:1, mode:'rotating', qty:'bags', cadence:'w2', start:localToday() });
   let adjustDates = $state(false);
   let error = $state('');
   let message = $state('');
@@ -163,7 +164,7 @@
     return data;
   }
   async function load() {
-    const [data,p,g] = await Promise.all([api('/api/bundles'),api('/api/products'),api('/api/groups')]);
+    const [data,p,g] = await Promise.all([api('/api/bundles?today='+localToday()),api('/api/products'),api('/api/groups')]);
     bundles=data.bundles; today=data.today ?? today; products=p; groups=g;
     if (!bundles.some(b=>b.id===selected && b.active===(folder==='active'))) selected=bundles.find(b=>b.active===(folder==='active'))?.id??'';
     resetSlots(); ready=true; error='';

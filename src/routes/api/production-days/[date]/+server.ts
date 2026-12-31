@@ -4,6 +4,7 @@ import { query, withTransaction } from '$lib/db';
 import { commitPackagingUsage, lockProductionDay, reversePackagingUsage } from '$lib/server/packaging';
 import { writeCompletionSnapshot } from '$lib/server/snapshot';
 import { handle, readBody, requireEnum, requireDate, paramDate, ValidationError } from '$lib/server/validate';
+import { readBagged, splitShelfKey } from '$lib/shelf';
 
 const STATUSES = ['active', 'scheduled', 'completed'] as const;
 
@@ -24,6 +25,9 @@ export const PATCH: RequestHandler = async ({ request, params, locals }) => {
     const next = body.next_date === undefined ? null : requireDate(body, 'next_date');
     if (next && status !== 'completed') throw new ValidationError('Only a completed day can start another day.');
     const closing = readClosingLeftovers(body.leftovers);
+    let bagged: Record<string, number> | undefined;
+    try { bagged = readBagged(body.bagged); }
+    catch (err) { throw new ValidationError(err instanceof Error ? err.message : 'bagged is not valid.'); }
 
     const result = await withTransaction(async (client) => {
       const day = await lockProductionDay(client, tenantId, date);
@@ -43,8 +47,15 @@ export const PATCH: RequestHandler = async ({ request, params, locals }) => {
       }
 
       if (day.status !== 'completed' && status === 'completed') {
+        if (bagged && Object.keys(bagged).length) {
+          const ids = [...new Set(Object.keys(bagged).map(k => splitShelfKey(k).productId))];
+          const found = await client.query('SELECT id FROM products WHERE tenant_id = $1 AND id = ANY($2)', [tenantId, ids]);
+          // Throw rather than return, so the transaction rolls back, including
+          // a next day reserved above.
+          if (found.rows.length !== ids.length) throw new ValidationError('A bagged line names a product that is not in your catalog.');
+        }
         await commitPackagingUsage(client, tenantId, date);
-        await writeCompletionSnapshot(client, tenantId, date, closing);
+        await writeCompletionSnapshot(client, tenantId, date, closing, bagged);
       } else if (day.status === 'completed' && status !== 'completed') {
         await reversePackagingUsage(client, tenantId, date);
       }
