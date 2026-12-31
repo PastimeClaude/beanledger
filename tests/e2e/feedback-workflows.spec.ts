@@ -52,6 +52,9 @@ test('aliases support filtered selection, bulk archive/delete, failure retry and
   await page.getByLabel('Select all visible aliases').check();
   page.once('dialog',d=>d.accept());
   await page.getByRole('button',{name:'Archive selected aliases'}).click();
+  // Archived aliases leave the Active tab and show on the Archived tab, search still applied.
+  await expect(page.locator('.table-container tbody tr')).toHaveCount(0);
+  await page.getByRole('button',{name:'Archived',exact:true}).click();
   await expect(page.getByRole('button',{name:'Inactive',exact:true})).toHaveCount(2);
   let stored=await (await api.get('/api/aliases')).json();
   expect(stored.find((a:any)=>a.alias_name==='Retail').active).toBe(true);

@@ -31,8 +31,27 @@
   const visibleProducts = $derived(products.filter(p => p.active !== archived));
   const visibleGroups = $derived(groups.filter(g => g.active !== archived));
 
+  // Click a column header to sort by it; click again to reverse.
+  type Sort = { key: string; dir: 1 | -1 } | null;
+  let productSort = $state<Sort>(null);
+  let groupSort = $state<Sort>(null);
+  let aliasSort = $state<Sort>(null);
+  const nextSort = (sort: Sort, key: string): Sort => sort?.key === key ? { key, dir: sort.dir === 1 ? -1 : 1 } : { key, dir: 1 };
+  function sortRows<T>(rows: T[], sort: Sort, value: (row: T, key: string) => string | number | boolean): T[] {
+    if (!sort) return rows;
+    const cmp = (a: string | number | boolean, b: string | number | boolean) =>
+      typeof a === 'number' && typeof b === 'number' ? a - b
+        : typeof a === 'boolean' && typeof b === 'boolean' ? Number(b) - Number(a)
+        : String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: 'base' });
+    return rows.map((row, i) => ({ row, i })).sort((x, y) => cmp(value(x.row, sort.key), value(y.row, sort.key)) * sort.dir || x.i - y.i).map(x => x.row);
+  }
+  const packagingText = (p: Product) => p.packaging_mode === 'tracked' ? (p.packaging_label ?? 'Selected bag') : p.packaging_mode === 'untracked' ? 'Untracked / bulk' : 'Needs review';
+  const groupLabel = (id: string) => groups.find(g => g.id === id)?.label ?? '';
+  const productName = (id: string) => products.find(p => p.id === id)?.name ?? '';
+
   let batchTypes = $state<BatchOverride[]>([]);
   let aliases = $state<ImportAlias[]>([]);
+  const visibleAliases = $derived(aliases.filter(a => a.active !== archived));
   let csvFormats = $state<CsvFormat[]>([]);
   let showFormatBuilder = $state(false);
   let editingFormat = $state<CsvFormat | null>(null);
@@ -129,7 +148,7 @@
 
   const filteredAliases = $derived(
     aliasSearch.trim()
-      ? aliases.filter(a => {
+      ? visibleAliases.filter(a => {
           const query = aliasSearch.toLowerCase();
           const productName = products.find(p => p.id === a.product_id)?.name.toLowerCase() || '';
           return (
@@ -137,8 +156,32 @@
             productName.includes(query)
           );
         })
-      : aliases
+      : visibleAliases
   );
+
+  // Selections only ever hold rows you can see on the current tab and search.
+  // A row that leaves the view (archived or restored on its own, filtered
+  // out, deleted) drops out, so a bulk action never reaches a hidden row.
+  const onlyVisible = (selected: Set<string>, rows: { id: string }[]) => {
+    const visible = new Set(rows.map(r => r.id));
+    return new Set([...selected].filter(id => visible.has(id)));
+  };
+  $effect(() => {
+    const keep = onlyVisible(selectedAliasIds, filteredAliases);
+    if (keep.size !== selectedAliasIds.size) selectedAliasIds = keep;
+  });
+  $effect(() => {
+    const keep = onlyVisible(selectedProductIds, filteredProducts);
+    if (keep.size !== selectedProductIds.size) selectedProductIds = keep;
+  });
+  $effect(() => {
+    const keep = onlyVisible(selectedGroupIds, filteredGroups);
+    if (keep.size !== selectedGroupIds.size) selectedGroupIds = keep;
+  });
+  const without = (set: Set<string>, id: string) => { const next = new Set(set); next.delete(id); return next; };
+
+  const sortedAliases = $derived(sortRows(filteredAliases, aliasSort, (a, key) =>
+    key === 'name' ? a.alias_name : key === 'product' ? productName(a.product_id) : a.active));
 
   const filteredGroups = $derived(
     groupSearch.trim()
@@ -261,12 +304,13 @@
   }
 
   async function archiveSelectedProducts() {
-    if (selectedProductIds.size === 0) return;
-    if (!confirm(`Archive ${selectedProductIds.size} product(s)?`)) return;
+    const ids = [...onlyVisible(selectedProductIds, filteredProducts)];
+    if (ids.length === 0) return;
+    if (!confirm(`Archive ${ids.length} product(s)?`)) return;
 
     const errorMessages = new Set<string>();
     let failed = 0;
-    for (const id of selectedProductIds) {
+    for (const id of ids) {
       try {
         const res = await fetch(`/api/products?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
         if (!res.ok) {
@@ -304,11 +348,12 @@
   }
 
   async function archiveSelectedGroups() {
-    if (selectedGroupIds.size === 0) return;
-    if (!confirm(`Archive ${selectedGroupIds.size} roast group(s) and all their products?`)) return;
+    const ids = [...onlyVisible(selectedGroupIds, filteredGroups)];
+    if (ids.length === 0) return;
+    if (!confirm(`Archive ${ids.length} roast group(s) and all their products?`)) return;
 
     let failed = 0;
-    for (const id of selectedGroupIds) {
+    for (const id of ids) {
       const res = await fetch(`/api/groups?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
       if (!res.ok) failed++;
     }
@@ -327,6 +372,7 @@
       body: JSON.stringify({ ...product, active: !product.active })
     });
     if (!response.ok) { alert('Could not update archive status. Please try again.'); return; }
+    selectedProductIds = without(selectedProductIds, product.id);
     await loadData();
     onUpdate();
   }
@@ -339,6 +385,7 @@
       body: JSON.stringify({ ...group, active: !group.active })
     });
     if (!response.ok) { alert('Could not update archive status. Please try again.'); return; }
+    selectedGroupIds = without(selectedGroupIds, group.id);
     await loadData();
     onUpdate();
   }
@@ -476,17 +523,19 @@
     }
     selectedAliasIds = next;
   }
-  async function bulkAliases(action: 'archive' | 'delete') {
-    if (aliasBusy || !selectedAliasIds.size) return;
-    if (!confirm(`${action === 'archive' ? 'Archive' : 'Permanently delete'} ${selectedAliasIds.size} alias(es)?`)) return;
+  async function bulkAliases(action: 'archive' | 'restore' | 'delete') {
+    // The confirmation and the requests use the same rows: selected and on this tab.
+    const ids = [...onlyVisible(selectedAliasIds, filteredAliases)];
+    if (aliasBusy || !ids.length) return;
+    if (!confirm(`${action === 'archive' ? 'Archive' : action === 'restore' ? 'Restore' : 'Permanently delete'} ${ids.length} alias(es)?`)) return;
     aliasBusy = true; aliasError = '';
     const failed = new Set<string>();
-    for (const id of selectedAliasIds) {
+    for (const id of ids) {
       const alias = aliases.find(a => a.id === id);
       if (!alias) continue;
       try {
         const response = await fetch(action === 'delete' ? `/api/aliases?id=${encodeURIComponent(id)}` : '/api/aliases',
-          action === 'delete' ? {method:'DELETE'} : {method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({...alias,active:false})});
+          action === 'delete' ? {method:'DELETE'} : {method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({...alias,active:action === 'restore'})});
         if (!response.ok) { failed.add(id); aliasError = (await response.json()).error || 'Could not update aliases'; }
       } catch { failed.add(id); aliasError = 'Could not update aliases. Check your connection and retry.'; }
     }
@@ -543,11 +592,14 @@
   }
 
   async function toggleAliasActive(alias: ImportAlias) {
-    await fetch('/api/aliases', {
+    aliasError = '';
+    const res = await fetch('/api/aliases', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...alias, active: !alias.active })
-    });
+    }).catch(() => null);
+    if (!res?.ok) aliasError = (await res?.json().catch(() => ({})))?.error || 'Could not update the alias. Check your connection and retry.';
+    else selectedAliasIds = without(selectedAliasIds, alias.id);
     await loadData();
     onUpdate();
   }
@@ -630,12 +682,13 @@
     </div>
 
     <div class="modal-body">
-      {#if tab === 'products' || tab === 'groups'}
+      {#if tab === 'products' || tab === 'groups' || tab === 'aliases'}
         <div class="tabs" aria-label="Catalog archive views">
-          <button class="tab" class:active={!archived} onclick={() => { archived = false; selectedProductIds = new Set(); selectedGroupIds = new Set(); }}>Active</button>
-          <button class="tab" class:active={archived} onclick={() => { archived = true; selectedProductIds = new Set(); selectedGroupIds = new Set(); }}>Archived</button>
+          <button class="tab" class:active={!archived} onclick={() => { archived = false; selectedProductIds = new Set(); selectedGroupIds = new Set(); selectedAliasIds = new Set(); }}>Active</button>
+          <button class="tab" class:active={archived} onclick={() => { archived = true; selectedProductIds = new Set(); selectedGroupIds = new Set(); selectedAliasIds = new Set(); }}>Archived</button>
         </div>
-        {#if archived}<p>Archived items remain in reports and existing orders. Restoring a group also restores products archived with it. Products archived separately stay archived.</p>{/if}
+        {#if archived && tab === 'aliases'}<p>Archived aliases are skipped on import. Restore one to match it again. An alias can only be restored while its product and roast group are active.</p>
+        {:else if archived}<p>Archived items remain in reports and existing orders. Restoring a group also restores products archived with it. Products archived separately stay archived.</p>{/if}
       {/if}
       {#if loading}
         <div class="loading">Loading...</div>
@@ -673,16 +726,16 @@
                     onchange={toggleAllProducts}
                   />
                 </th>
-                <th>Name</th>
-                <th>Coffee weight</th>
-                <th>Packaging</th>
-                <th>Roast Group</th>
-                <th>Status</th>
+                {@render sortHeader('Name', 'name', productSort, (v) => productSort = v)}
+                {@render sortHeader('Coffee weight', 'weight', productSort, (v) => productSort = v)}
+                {@render sortHeader('Packaging', 'packaging', productSort, (v) => productSort = v)}
+                {@render sortHeader('Roast Group', 'group', productSort, (v) => productSort = v)}
+                {@render sortHeader('Status', 'status', productSort, (v) => productSort = v)}
                 <th>Actions</th>
               </tr>
             </thead>
             <tbody>
-              {#each filteredProducts as product}
+              {#each sortRows(filteredProducts, productSort, (p, key) => key === 'name' ? p.name : key === 'weight' ? Number(p.lbs) : key === 'packaging' ? packagingText(p) : key === 'group' ? groupLabel(p.group_id) : p.active) as product}
                 {@const group = groups.find(g => g.id === product.group_id)}
                 <tr class:inactive={!product.active}>
                   <td class="checkbox-col">
@@ -751,17 +804,17 @@
                     onchange={toggleAllGroups}
                   />
                 </th>
-                <th>ID</th>
-                <th>Label</th>
-                <th>Batch Type</th>
-                <th>Type</th>
-                <th>Loss %</th>
-                <th>Status</th>
+                {@render sortHeader('ID', 'id', groupSort, (v) => groupSort = v)}
+                {@render sortHeader('Label', 'label', groupSort, (v) => groupSort = v)}
+                {@render sortHeader('Batch Type', 'batch', groupSort, (v) => groupSort = v)}
+                {@render sortHeader('Type', 'type', groupSort, (v) => groupSort = v)}
+                {@render sortHeader('Loss %', 'loss', groupSort, (v) => groupSort = v)}
+                {@render sortHeader('Status', 'status', groupSort, (v) => groupSort = v)}
                 <th>Actions</th>
               </tr>
             </thead>
             <tbody>
-              {#each filteredGroups as group}
+              {#each sortRows(filteredGroups, groupSort, (g, key) => key === 'id' ? g.id : key === 'label' ? g.label : key === 'batch' ? g.batch_type : key === 'type' ? g.type : key === 'loss' ? Number(g.roast_loss_pct) : g.active) as group}
                 <tr class:inactive={!group.active}>
                   <td class="checkbox-col">
                     <input
@@ -817,7 +870,11 @@
         {#if aliasError}<p role="alert">{aliasError}</p>{/if}
         {#if selectedAliasIds.size}
           <div class="bulk-bar"><span>{selectedAliasIds.size} selected</span>
-            <button onclick={() => bulkAliases('archive')} disabled={aliasBusy}>Archive selected aliases</button>
+            {#if archived}
+              <button onclick={() => bulkAliases('restore')} disabled={aliasBusy}>Restore selected aliases</button>
+            {:else}
+              <button onclick={() => bulkAliases('archive')} disabled={aliasBusy}>Archive selected aliases</button>
+            {/if}
             <button onclick={() => bulkAliases('delete')} disabled={aliasBusy}>Delete selected aliases</button>
             <button onclick={() => selectedAliasIds = new Set()} disabled={aliasBusy}>Clear selection</button>
           </div>
@@ -827,14 +884,14 @@
             <thead>
               <tr>
                 <th><input type="checkbox" aria-label="Select all visible aliases" checked={filteredAliases.length > 0 && filteredAliases.every(a => selectedAliasIds.has(a.id))} indeterminate={filteredAliases.some(a => selectedAliasIds.has(a.id)) && !filteredAliases.every(a => selectedAliasIds.has(a.id))} onchange={toggleAllAliases} disabled={aliasBusy}/></th>
-                <th>CSV Name</th>
-                <th>Maps To</th>
-                <th>Status</th>
+                {@render sortHeader('CSV Name', 'name', aliasSort, (v) => aliasSort = v)}
+                {@render sortHeader('Maps To', 'product', aliasSort, (v) => aliasSort = v)}
+                {@render sortHeader('Status', 'status', aliasSort, (v) => aliasSort = v)}
                 <th>Actions</th>
               </tr>
             </thead>
             <tbody>
-              {#each filteredAliases as alias}
+              {#each sortedAliases as alias}
                 <tr class:inactive={!alias.active}>
                   <td><input type="checkbox" aria-label="Select alias {alias.alias_name}" checked={selectedAliasIds.has(alias.id)} onchange={() => toggleAliasSelection(alias.id)} disabled={aliasBusy}/></td>
                   <td>{alias.alias_name}</td>
@@ -1170,7 +1227,18 @@
 
 </div>
 
+{#snippet sortHeader(label: string, key: string, sort: Sort, set: (s: Sort) => void)}
+  <th aria-sort={sort?.key === key ? (sort.dir === 1 ? 'ascending' : 'descending') : 'none'}>
+    <button type="button" class="sort-button" onclick={() => set(nextSort(sort, key))}>
+      {label}<span class="sort-mark" aria-hidden="true">{sort?.key === key ? (sort.dir === 1 ? '▲' : '▼') : '↕'}</span>
+    </button>
+  </th>
+{/snippet}
+
 <style>
+  .sort-button { background: none; border: 0; padding: 0; font: inherit; color: inherit; text-transform: inherit; letter-spacing: inherit; cursor: pointer; display: inline-flex; gap: 4px; align-items: center; }
+  .sort-mark { font-size: 9px; color: var(--text-muted); }
+  th[aria-sort='ascending'] .sort-mark, th[aria-sort='descending'] .sort-mark { color: var(--text); }
   .pick-exclusion {display:flex;align-items:center;gap:8px;font-size:12px;} .pick-exclusion input {width:auto;}
   .modal-backdrop {
     position: fixed;
