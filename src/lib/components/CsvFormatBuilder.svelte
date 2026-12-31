@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dialogFocus } from '$lib/dialog-focus';
   import type { CsvFormat } from '$lib/types';
   import { parseWithConfigDetails } from '$lib/csv/formats/generic';
   import { parseNameRulesText } from '$lib/csv/formats/name-rules';
@@ -223,11 +224,11 @@
   }
 </script>
 
-<div class="modal-backdrop" onclick={handleBackdropClick}>
-  <div class="modal">
+<div class="modal-backdrop" role="presentation" onclick={handleBackdropClick}>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="CsvFormatBuilder-title" use:dialogFocus={onClose}>
     <div class="modal-header">
-      <div class="modal-title">{editing ? 'Edit' : 'Add'} CSV Format</div>
-      <button class="close-button" onclick={onClose}>×</button>
+      <div class="modal-title" id="CsvFormatBuilder-title">{editing ? 'Edit' : 'Add'} CSV Format</div>
+      <button class="close-button" aria-label="Close" onclick={onClose}>×</button>
     </div>
 
     <div class="modal-body">
@@ -252,25 +253,22 @@
       </div>
 
       <div class="form-group">
-        <label>Sample CSV</label>
-        <div
+        <label for="fmt-upload">Sample CSV</label>
+        <button type="button" id="fmt-upload"
           class="drop-zone"
           class:dragging={isDragging}
           ondragenter={handleDragEnter}
           ondragleave={handleDragLeave}
           ondragover={handleDragOver}
           ondrop={handleDrop}
-          role="button"
-          tabindex="0"
           onclick={() => fileInput?.click()}
-          onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && fileInput?.click()}
         >
           {#if sampleFilename}
             <strong>{sampleFilename}</strong> loaded — drop or click to replace
           {:else}
             Drop a sample CSV here, or <span class="link">click to browse</span>
           {/if}
-        </div>
+        </button>
         <input
           type="file"
           accept=".csv,text/csv"
@@ -282,8 +280,8 @@
 
       {#if parsed && parsed.headers.length > 0}
         <div class="form-group">
-          <label>Product Name</label>
-          <div class="mode-toggle">
+          <span id="fmt-product-mode">Product Name</span>
+          <div class="mode-toggle" role="group" aria-labelledby="fmt-product-mode">
             <button
               class="mode-button"
               class:active={!useTemplate}
@@ -390,7 +388,7 @@
           <div class="grind-words" role="table" aria-label="Grind words">
             {#each Object.entries(grindWords) as [grind, spellings] (grind)}
               <div class="grind-word-row" role="row">
-                <strong role="rowheader">{grind}</strong>
+                <div role="rowheader"><strong>{grind}</strong></div>
                 <div role="cell">
                   {#each spellings as sp}<span class="spelling">{sp}<button type="button" aria-label={`Remove ${sp} from ${grind}`} onclick={()=>removeSpelling(grind,sp)}>×</button></span>{/each}
                   <input type="text" class="spelling-input" aria-label={`Add a spelling for ${grind}`} placeholder="add spelling"
@@ -643,6 +641,7 @@
   }
 
   .drop-zone {
+    width: 100%; font: inherit; color: inherit;
     border: 2px dashed var(--border);
     border-radius: 0;
     padding: 1.5rem 1rem;
