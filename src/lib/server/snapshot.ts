@@ -4,6 +4,8 @@ import type { BatchOverride, Order, Product, RoastGroup } from '$lib/types';
 import { effectiveLeftovers } from './leftovers';
 import { componentLeftovers, leftoverKey } from '$lib/blends';
 import { newId } from './ids';
+import { effectiveShelf } from './shelf';
+import { applyShelf, sealedDefaults, shelfMap } from '$lib/shelf';
 
 /**
  * Record what a completed roast day looked like, computed from the database
@@ -16,9 +18,11 @@ export async function writeCompletionSnapshot(
   productionDate: string,
   /** Leftovers confirmed on the finish dialog. These win for every row they
    *  name; rows the dialog didn't show keep the rules below. */
-  closing?: Record<string, number>
+  closing?: Record<string, number>,
+  /** Bagged overage confirmed on the finish dialog, keyed by shelfKey. */
+  bagged?: Record<string, number>
 ): Promise<Record<string, number>> {
-  const [groups, products, orders, overrides, leftovers, extraRows] = await Promise.all([
+  const [groups, products, orders, overrides, leftovers, extraRows, shelfItems] = await Promise.all([
     client.query<RoastGroup>('SELECT * FROM roast_groups WHERE tenant_id = $1', [tenantId]),
     client.query<Product>('SELECT * FROM products WHERE tenant_id = $1', [tenantId]),
     client.query<Order>(
@@ -33,45 +37,45 @@ export async function writeCompletionSnapshot(
     client.query<{ group_id: string; component_id: string; extra: number }>(
       'SELECT group_id, component_id, extra FROM extra_batches WHERE tenant_id = $1 AND production_date = $2',
       [tenantId, productionDate]
-    )
+    ),
+    effectiveShelf(client, tenantId, productionDate)
   ]);
+  // Shelf bags from the day before fill orders first, so they aren't roasted.
+  const shelf = applyShelf(orders.rows, shelfMap(shelfItems));
 
   const overrideMap = batchSizeMap(overrides.rows);
   const leftoverIn: Record<string, number> = {};
   for (const row of leftovers) leftoverIn[leftoverKey(row.group_id, row.component_id)] = row.lbs;
 
-  // A manual entry for the day, including an explicit zero, is what the
-  // roaster confirmed on the finish dialog. Otherwise carry the predicted
-  // leftover from the roast.
-  const manual = await client.query<{ group_id: string; component_id: string; lbs: number }>(
-    'SELECT group_id, component_id, lbs FROM leftovers WHERE tenant_id = $1',
-    [tenantId]
-  );
-  const manualMap = new Map(manual.rows.map((row) => [leftoverKey(row.group_id, row.component_id), Number(row.lbs)]));
+  // Opening corrections are already included in leftoverIn (as in #28). Only
+  // measurements sent at completion override the calculated closing balance,
+  // including an explicit zero.
 
-  const finalLeftovers: Record<string, number> = {};
-  for (const group of groups.rows) {
-    const calc = calcGroup(
-      group, orders.rows, products.rows, leftoverIn[group.id] ?? 0, overrideMap,
+  const calcs = groups.rows.map((group) => ({
+    group,
+    calc: calcGroup(
+      group, shelf.orders, products.rows, leftoverIn[group.id] ?? 0, overrideMap,
       componentLeftovers(group.id, leftoverIn),
       Object.fromEntries(extraRows.rows.filter((x) => x.group_id === group.id).map((x) => [x.component_id || group.id, x.extra]))
-    );
-    const rows = [
-      { key: group.id, predicted: calc.predictedLeftover },
-      ...calc.components.map((c) => ({ key: leftoverKey(group.id, c.id), predicted: c.predictedLeftover }))
-    ];
-    for (const { key, predicted } of rows) {
+    )
+  }));
+  // The calculated closing balance: the predicted carryover with today's
+  // sealed bags taken out, the same way the finish dialog shows it.
+  const { defaults } = sealedDefaults(
+    calcs.map(({ group, calc }) => ({ id: group.id, predictedLeftover: calc.predictedLeftover, components: calc.components.map((c) => ({ id: c.id, pct: c.pct, predictedLeftover: c.predictedLeftover })) })),
+    products.rows, bagged ?? {}
+  );
+
+  const finalLeftovers: Record<string, number> = {};
+  for (const { group, calc } of calcs) {
+    const keys = [group.id, ...calc.components.map((c) => leftoverKey(group.id, c.id))];
+    for (const key of keys) {
       const confirmed = closing?.[key];
       if (confirmed !== undefined) {
         finalLeftovers[key] = confirmed;
         continue;
       }
-      const entered = manualMap.get(key);
-      if (entered !== undefined) {
-        finalLeftovers[key] = entered;
-      } else if (predicted > 0) {
-        finalLeftovers[key] = predicted;
-      }
+      if ((defaults[key] ?? 0) > 0) finalLeftovers[key] = defaults[key];
     }
   }
 
@@ -84,6 +88,11 @@ export async function writeCompletionSnapshot(
       })
       .filter(Boolean),
     leftovers: finalLeftovers,
+    // Bags filled today for the next roast day, and shelf bags used today.
+    bagged: bagged ?? {},
+    shelfUsed: shelf.used,
+    // The shelf this day started with, frozen while the day stays finished.
+    shelfIn: shelfMap(shelfItems),
     // The carryover the day started with. A finished day shows this, frozen.
     opening: leftoverIn,
     groups: groups.rows,

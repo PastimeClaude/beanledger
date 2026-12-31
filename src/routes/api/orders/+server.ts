@@ -28,7 +28,7 @@ export const GET: RequestHandler = async ({ url, locals }) => {
 
     if (date) {
       const result = await query<Order>(
-        'SELECT orders.*, (SELECT filename FROM imports i WHERE i.id=orders.import_batch_id AND i.tenant_id=orders.tenant_id) AS import_filename, (SELECT snapshot FROM bundle_import_lines b WHERE b.id=orders.bundle_line_id AND b.tenant_id=orders.tenant_id) AS bundle_snapshot, (SELECT NOT bu.active FROM bundle_import_lines b JOIN bundles bu ON bu.id=b.bundle_id AND bu.tenant_id=b.tenant_id WHERE b.id=orders.bundle_line_id AND b.tenant_id=orders.tenant_id) AS bundle_archived FROM orders WHERE production_date = $1 AND tenant_id = $2 ORDER BY created_at DESC',
+        'SELECT orders.*, orders.production_date::text AS production_day, (SELECT filename FROM imports i WHERE i.id=orders.import_batch_id AND i.tenant_id=orders.tenant_id) AS import_filename, (SELECT snapshot FROM bundle_import_lines b WHERE b.id=orders.bundle_line_id AND b.tenant_id=orders.tenant_id) AS bundle_snapshot, (SELECT NOT bu.active FROM bundle_import_lines b JOIN bundles bu ON bu.id=b.bundle_id AND bu.tenant_id=b.tenant_id WHERE b.id=orders.bundle_line_id AND b.tenant_id=orders.tenant_id) AS bundle_archived FROM orders WHERE production_date = $1 AND tenant_id = $2 ORDER BY created_at DESC',
         [paramDate(date, 'date'), locals.tenant!.id]
       );
       return json(result.rows);
@@ -44,7 +44,7 @@ export const GET: RequestHandler = async ({ url, locals }) => {
       conditions.push(`production_date <= $${params.length}`);
     }
     const result = await query<Order>(
-      `SELECT orders.*, (SELECT filename FROM imports i WHERE i.id=orders.import_batch_id AND i.tenant_id=orders.tenant_id) AS import_filename, (SELECT snapshot FROM bundle_import_lines b WHERE b.id=orders.bundle_line_id AND b.tenant_id=orders.tenant_id) AS bundle_snapshot, (SELECT NOT bu.active FROM bundle_import_lines b JOIN bundles bu ON bu.id=b.bundle_id AND bu.tenant_id=b.tenant_id WHERE b.id=orders.bundle_line_id AND b.tenant_id=orders.tenant_id) AS bundle_archived FROM orders WHERE ${conditions.join(' AND ')} ORDER BY production_date DESC, created_at DESC`,
+      `SELECT orders.*, orders.production_date::text AS production_day, (SELECT filename FROM imports i WHERE i.id=orders.import_batch_id AND i.tenant_id=orders.tenant_id) AS import_filename, (SELECT snapshot FROM bundle_import_lines b WHERE b.id=orders.bundle_line_id AND b.tenant_id=orders.tenant_id) AS bundle_snapshot, (SELECT NOT bu.active FROM bundle_import_lines b JOIN bundles bu ON bu.id=b.bundle_id AND bu.tenant_id=b.tenant_id WHERE b.id=orders.bundle_line_id AND b.tenant_id=orders.tenant_id) AS bundle_archived FROM orders WHERE ${conditions.join(' AND ')} ORDER BY production_date DESC, created_at DESC`,
       params
     );
     return json(result.rows);
