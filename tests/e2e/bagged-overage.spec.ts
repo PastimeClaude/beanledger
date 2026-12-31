@@ -276,9 +276,53 @@ test('a component short for its bags is flagged and needs a confirmation', async
   await expect(finish).toBeEnabled();
   await alert.getByLabel('The bag counts are right').uncheck();
   await expect(finish).toBeDisabled();
+  // A confirmation is for the counts it was given. Ten bags makes it 11 lb
+  // short, which needs a fresh confirmation.
+  await alert.getByLabel('The bag counts are right').check();
+  await modal.getByRole('tab', { name: /Bagged/ }).click();
+  await modal.getByLabel('Bags of House - 2lb Whole Bean').fill('10');
+  await modal.getByLabel('Bags of House - 2lb Whole Bean').blur();
+  await modal.getByRole('tab', { name: /Bulk/ }).click();
+  await expect(alert).toContainText('House: Alpha is 11.00 lb short');
+  await expect(alert.getByLabel('The bag counts are right')).not.toBeChecked();
+  await expect(finish).toBeDisabled();
   // Typing a measured amount settles it.
   await modal.getByLabel('House: Alpha leftover (lb)').fill('0.5');
   await modal.getByLabel('House: Alpha leftover (lb)').blur();
   await expect(alert).toHaveCount(0);
   await expect(finish).toBeEnabled();
+});
+
+test('a carryover entered for the day is an opening balance, so sealed bags still come off it', async ({ page }) => {
+  const api = page.request;
+  const { group, twelve } = await setup(api);
+  // 10 lb carried in, four 12 oz bags ordered (3 lb), nothing to roast.
+  await api.post('/api/leftovers', { data: { group_id: group.id, lbs: 10 } });
+
+  // The dialog: 7 lb left, 3 lb of it sealed in four more bags, 4 lb bulk.
+  await openPlan(page, DAY);
+  await page.getByRole('button', { name: /Finish Roast Day/ }).click();
+  const modal = page.locator('.modal');
+  await modal.getByRole('tab', { name: /Bagged/ }).click();
+  await modal.getByRole('button', { name: /Sure Thing/ }).first().click();
+  await modal.getByLabel('Bags of Sure Thing - 12oz Whole Bean').fill('4');
+  await modal.getByLabel('Bags of Sure Thing - 12oz Whole Bean').blur();
+  await modal.getByRole('tab', { name: /Bulk/ }).click();
+  await expect(modal.getByLabel('Sure Thing leftover (lb)')).toHaveValue('4.00');
+
+  // The API, with the same counts and no closing amounts, agrees.
+  expect((await api.patch(`/api/production-days/${DAY}`, { data: { status: 'completed', bagged: { [`${twelve.id}|`]: 4 } } })).ok()).toBe(true);
+  expect(((await (await api.get(`/api/leftovers?date=${NEXT}`)).json()) as { lbs: number }[]).map(r => Number(r.lbs))).toEqual([4]);
+  expect(await (await api.get(`/api/shelf?date=${NEXT}`)).json()).toEqual([{ product_id: twelve.id, grind: null, qty: 4 }]);
+});
+
+test('a confirmed closing amount of zero is kept even with sealed bags', async ({ page }) => {
+  const api = page.request;
+  const { group, twelve } = await setup(api);
+  await api.post('/api/leftovers', { data: { group_id: group.id, lbs: 10 } });
+  expect((await api.patch(`/api/production-days/${DAY}`, { data: { status: 'completed', leftovers: { [group.id]: 0 }, bagged: { [`${twelve.id}|`]: 4 } } })).ok()).toBe(true);
+  // No bulk carried into the next day: nothing listed, or a zero.
+  const next = (await (await api.get(`/api/leftovers?date=${NEXT}`)).json()) as { lbs: number }[];
+  expect(next.reduce((a, r) => a + Number(r.lbs), 0)).toBe(0);
+  expect(await (await api.get(`/api/shelf?date=${NEXT}`)).json()).toEqual([{ product_id: twelve.id, grind: null, qty: 4 }]);
 });

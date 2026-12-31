@@ -72,6 +72,8 @@
   }
   function setBags(key: string, value: number) {
     const n = Math.max(0, Math.min(10000, Math.floor(isFinite(value) ? value : 0)));
+    // A confirmation was for the old counts, so a change asks again.
+    if ((bags[key] ?? 0) !== n) shortConfirmed = false;
     const { [key]: _gone, ...rest } = bags;
     bags = n ? { ...rest, [key]: n } : rest;
   }

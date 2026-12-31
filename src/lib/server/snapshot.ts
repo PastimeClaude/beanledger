@@ -47,9 +47,11 @@ export async function writeCompletionSnapshot(
   const leftoverIn: Record<string, number> = {};
   for (const row of leftovers) leftoverIn[leftoverKey(row.group_id, row.component_id)] = row.lbs;
 
-  // A manual entry for the day, including an explicit zero, is what the
-  // roaster confirmed on the finish dialog. Otherwise carry the predicted
-  // leftover from the roast.
+  // Without a confirmed closing amount, a manual row is the carryover the
+  // day was given. For a group with no sealed bags it still stands as the
+  // closing amount, as before. For a group with sealed bags it's an opening
+  // balance, already counted in the prediction, so the calculated default
+  // wins.
   const manual = await client.query<{ group_id: string; component_id: string; lbs: number }>(
     'SELECT group_id, component_id, lbs FROM leftovers WHERE tenant_id = $1',
     [tenantId]
@@ -67,7 +69,7 @@ export async function writeCompletionSnapshot(
   // Bags sealed today come out of the predicted carryover, the same way the
   // finish dialog shows it. A confirmed or manually entered amount is a
   // measurement and is kept as it is.
-  const { defaults } = sealedDefaults(
+  const { defaults, sealedLbs } = sealedDefaults(
     calcs.map(({ group, calc }) => ({ id: group.id, predictedLeftover: calc.predictedLeftover, components: calc.components.map((c) => ({ id: c.id, pct: c.pct, predictedLeftover: c.predictedLeftover })) })),
     products.rows, bagged ?? {}
   );
@@ -79,6 +81,10 @@ export async function writeCompletionSnapshot(
       const confirmed = closing?.[key];
       if (confirmed !== undefined) {
         finalLeftovers[key] = confirmed;
+        continue;
+      }
+      if ((sealedLbs[group.id] ?? 0) > 0) {
+        finalLeftovers[key] = defaults[key] ?? 0;
         continue;
       }
       const entered = manualMap.get(key);
