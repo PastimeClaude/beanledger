@@ -19,7 +19,7 @@ test('completing a day writes a server-side snapshot that feeds the next day, an
   expect((await api.patch('/api/production-days/2026-10-20', { data: { status: 'completed' } })).status()).toBe(200);
 
   const snapshot = await (await api.get('/api/snapshots?date=2026-10-20')).json();
-  expect(snapshot.summary.orders).toEqual([{ product_name: 'Decaf 1lb', qty: 15 }]);
+  expect(snapshot.summary.orders).toEqual([{ product_name: 'Decaf 1lb', qty: 15, grind: null }]);
   expect(snapshot.summary.leftovers).toEqual({ [group.id]: 5 });
   expect(snapshot.summary.batchOverrides).toEqual({ decaf: 10 });
   expect(snapshot.summary.computed_at).toBeTruthy();

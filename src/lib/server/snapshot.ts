@@ -84,7 +84,7 @@ export async function writeCompletionSnapshot(
     orders: orders.rows
       .map((o) => {
         const product = productById.get(o.product_id);
-        return product ? { product_name: product.name, qty: o.qty } : null;
+        return product ? { product_name: product.name, qty: o.qty, grind: o.grind ?? null } : null;
       })
       .filter(Boolean),
     leftovers: finalLeftovers,

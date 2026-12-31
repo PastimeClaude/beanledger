@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dialogFocus } from '$lib/dialog-focus';
   import { untrack } from 'svelte';
   import ProductPicker from './ProductPicker.svelte';
   import InfoPopover from './InfoPopover.svelte';
@@ -641,11 +642,11 @@
 </script>
 
 <div class="catalog-overlay">
-<div class="modal-backdrop" onclick={handleBackdropClick}>
-  <div class="modal">
+<div class="modal-backdrop" role="presentation" onclick={handleBackdropClick}>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="Catalog-title" use:dialogFocus={onClose}>
     <div class="modal-header">
-      <div class="modal-title">Catalog Management</div>
-      <button class="close-button" onclick={onClose}>×</button>
+      <div class="modal-title" id="Catalog-title">Catalog Management</div>
+      <button class="close-button" aria-label="Close" onclick={onClose}>×</button>
     </div>
 
     <div class="tabs">
@@ -984,17 +985,17 @@
 {/if}
 
 {#if showAliasForm}
-  <div class="form-backdrop" onclick={(e) => e.target === e.currentTarget && closeAliasForm()}>
-    <div class="form-modal">
+  <div class="form-backdrop" role="presentation" onclick={(e) => e.target === e.currentTarget && closeAliasForm()}>
+    <div class="form-modal" role="dialog" aria-modal="true" aria-labelledby="Alias-title" use:dialogFocus={closeAliasForm}>
       <div class="form-header">
-        <div class="form-title">{editingAlias ? 'Edit' : 'Create'} Import Alias</div>
-        <button class="close-button" onclick={closeAliasForm}>&times;</button>
+        <div class="form-title" id="Alias-title">{editingAlias ? 'Edit' : 'Create'} Import Alias</div>
+        <button class="close-button" aria-label="Close" onclick={closeAliasForm}>&times;</button>
       </div>
 
       <div class="form-body">
         <div class="form-group">
-          <label>CSV Product Name</label>
-          <input
+          <label for="alias-name">CSV Product Name</label>
+          <input id="alias-name"
             type="text"
             bind:value={aliasFormName}
             placeholder="e.g., Single Origin Subscription"
@@ -1017,11 +1018,11 @@
 {/if}
 
 {#if showGroupForm}
-  <div class="form-backdrop" onclick={(e) => e.target === e.currentTarget && closeGroupForm()}>
-    <div class="form-modal">
+  <div class="form-backdrop" role="presentation" onclick={(e) => e.target === e.currentTarget && closeGroupForm()}>
+    <div class="form-modal" role="dialog" aria-modal="true" aria-labelledby="Group-title" use:dialogFocus={closeGroupForm}>
       <div class="form-header">
-        <div class="form-title">{editingGroup ? 'Edit' : 'Create'} Roast Group</div>
-        <button class="close-button" onclick={closeGroupForm}>×</button>
+        <div class="form-title" id="Group-title">{editingGroup ? 'Edit' : 'Create'} Roast Group</div>
+        <button class="close-button" aria-label="Close" onclick={closeGroupForm}>×</button>
       </div>
 
       <div class="form-body">
@@ -1044,8 +1045,8 @@
           </div>
 
           <div class="form-group">
-            <label>Type</label>
-            <select bind:value={formType}>
+            <label for="group-type">Type</label>
+            <select id="group-type" bind:value={formType}>
               <option value="blend">Blend</option>
               <option value="single_origin">Single Origin</option>
             </select>
@@ -1053,8 +1054,8 @@
         </div>
 
         <div class="form-group">
-          <label>Roast Loss %</label>
-          <input
+          <label for="group-loss">Roast Loss %</label>
+          <input id="group-loss"
             type="number"
             bind:value={formRoastLossPct}
             step="0.1"
@@ -1159,17 +1160,17 @@
 
 <!-- Product Form Modal -->
 {#if showProductForm}
-  <div class="form-backdrop" onclick={(e) => e.target === e.currentTarget && closeProductForm()}>
-    <div class="form-modal">
+  <div class="form-backdrop" role="presentation" onclick={(e) => e.target === e.currentTarget && closeProductForm()}>
+    <div class="form-modal" role="dialog" aria-modal="true" aria-labelledby="Product-title" use:dialogFocus={closeProductForm}>
       <div class="form-header">
-        <div class="form-title">{editingProduct ? 'Edit' : 'Create'} Product</div>
-        <button class="close-button" onclick={closeProductForm}>×</button>
+        <div class="form-title" id="Product-title">{editingProduct ? 'Edit' : 'Create'} Product</div>
+        <button class="close-button" aria-label="Close" onclick={closeProductForm}>×</button>
       </div>
 
       <div class="form-body">
         <div class="form-group">
-          <label>Name</label>
-          <input
+          <label for="product-name">Name</label>
+          <input id="product-name"
             type="text"
             bind:value={productFormName}
             placeholder="e.g., Woodlawn Blend - 10oz"
@@ -1177,8 +1178,8 @@
         </div>
 
         <div class="form-group">
-          <label>Weight ({unitLabel($units)})</label>
-          <input
+          <label for="product-weight">Weight ({unitLabel($units)})</label>
+          <input id="product-weight"
             type="number"
             value={productFormLbs === null ? '' : toUnits(productFormLbs, $units).toFixed(4).replace(/\.?0+$/, '') || '0'}
             oninput={(e) => {
@@ -1196,8 +1197,8 @@
         <label class="pick-exclusion"><input type="checkbox" bind:checked={excludeFromPickList}/> Exclude from printed product pick lists (keep roast totals)</label>
         {#if productError}<p role="alert">{productError}</p>{/if}
         <div class="form-group">
-          <label>Roast Group</label>
-          <select bind:value={productFormGroupId}>
+          <label for="product-group">Roast Group</label>
+          <select id="product-group" bind:value={productFormGroupId}>
             <option value="">Select a roast group</option>
             {#each groups as group}
               <option value={group.id} disabled={!group.active}>{group.label}{group.active ? '' : ' (archived)'}</option>
