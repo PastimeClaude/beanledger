@@ -382,7 +382,9 @@
     }
   }
 
-  type CarryEdit = { value: number; error: string };
+  // unknown: the save may or may not have landed (no response, or a server
+  // error), so the saved amount has to be read back before it's trusted.
+  type CarryEdit = { value: number; error: string; unknown?: boolean; checking?: boolean };
   let edits = $state<Record<string, CarryEdit>>({});
   const hasEdits = $derived(Object.keys(edits).length > 0);
   let leftoverError = $state('');
@@ -422,12 +424,36 @@
       await loadData();
       return;
     }
-    edits[key].error = res ? (data.error || 'Could not save carryover.') : 'Could not verify this save. Check your connection.';
+    const unknown = !res || res.status >= 500;
+    edits[key] = {
+      value,
+      unknown,
+      error: !res ? 'Could not verify this save. Check your connection.' : (data.error || 'Could not save carryover.')
+    };
   }
 
-  /** Give up on a failed edit and go back to the saved amount. */
-  function discardEdit(key: string) {
-    delete edits[key];
+  /**
+   * Give up on a failed edit and go back to the saved amount. When the save's
+   * outcome is unknown the server may already hold the new amount, so read
+   * it back first: Finish stays held until that read succeeds.
+   */
+  async function discardEdit(key: string) {
+    const edit = edits[key];
+    if (!edit) return;
+    if (!edit.unknown) {
+      delete edits[key];
+      return;
+    }
+    edits[key] = { ...edit, checking: true, error: '' };
+    try {
+      const res = await fetch(`/api/leftovers?date=${productionDate}`);
+      const rows = res.ok ? await res.json() : null;
+      if (!Array.isArray(rows)) throw new Error();
+      leftovers = Object.fromEntries(rows.map((l: { group_id: string; component_id?: string; lbs: number }) => [leftoverKey(l.group_id, l.component_id), Number(l.lbs)]));
+      delete edits[key];
+    } catch {
+      edits[key] = { ...edit, checking: false, error: 'Could not check what was saved, so Finish stays held. Check again when you are back online.' };
+    }
   }
 
   function formatProductionDate(dateStr: string) {
@@ -454,8 +480,9 @@
   {#if edit?.error}
     <small role="alert">{edit.error} Plan uses the last saved amount.
       <button onclick={() => updateLeftover(groupId, edit.value, componentId)}>Retry</button>
-      <button onclick={() => discardEdit(key)}>Discard</button>
+      <button onclick={() => discardEdit(key)}>{edit.unknown ? 'Discard and check saved' : 'Discard'}</button>
     </small>
+  {:else if edit?.checking}<small role="status">Checking the saved amount…</small>
   {:else if edit}<small role="status">Saving…</small>{/if}
 {/snippet}
 

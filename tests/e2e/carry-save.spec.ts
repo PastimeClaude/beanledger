@@ -48,7 +48,8 @@ test('a failed carryover edit can be discarded, which puts back the saved amount
   await expect(input).toHaveValue('3.00');
   await page.route('**/api/leftovers', route => route.fulfill({ status: 503, json: { error: 'Offline' } }), { times: 1 });
   await input.fill('7'); await input.blur();
-  const discard = page.getByRole('button', { name: 'Discard', exact: true });
+  // A 503 may come after the save landed, so Discard reads the saved amount back.
+  const discard = page.getByRole('button', { name: 'Discard and check saved', exact: true });
   await expect(discard).toBeVisible();
   await expect(finish).toBeDisabled();
   await discard.click();
@@ -78,4 +79,38 @@ test('a save that lands after another session finished the day is dropped and th
   // The server never took the 9.
   const opening = await (await page.request.get('/api/leftovers?date=' + date)).json();
   expect(opening.find((r: { group_id: string }) => r.group_id === group.id).lbs).toBe(3);
+});
+
+test('a save whose response is lost is read back before Finish comes back', async ({ page }) => {
+  const date = '2026-10-13';
+  const { group, input, finish } = await houseDay(page, date);
+  // The server commits the 7 but the browser never hears back.
+  await page.route('**/api/leftovers', async route => { await route.fetch(); await route.abort(); }, { times: 1 });
+  await input.fill('7'); await input.blur();
+  const discard = page.getByRole('button', { name: 'Discard and check saved', exact: true });
+  await expect(discard).toBeVisible();
+  await expect(finish).toBeDisabled();
+  await discard.click();
+  // What shows is what's stored, not the 3 the page started with.
+  await expect(input).toHaveValue('7.00');
+  await expect(finish).toBeEnabled();
+  const stored = await (await page.request.get('/api/leftovers?date=' + date)).json();
+  expect(stored.find((r: { group_id: string }) => r.group_id === group.id).lbs).toBe(7);
+  await page.reload();
+  await expect(input).toHaveValue('7.00');
+});
+
+test('if the saved amount cannot be read back, Finish stays held until a check succeeds', async ({ page }) => {
+  const date = '2026-10-14';
+  const { input, finish } = await houseDay(page, date);
+  await page.route('**/api/leftovers', async route => { await route.fetch(); await route.abort(); }, { times: 1 });
+  await input.fill('7'); await input.blur();
+  await page.route('**/api/leftovers?*', route => route.fulfill({ status: 503, json: { error: 'down' } }));
+  await page.getByRole('button', { name: 'Discard and check saved', exact: true }).click();
+  await expect(page.getByRole('alert').filter({ hasText: 'Could not check what was saved' })).toBeVisible();
+  await expect(finish).toBeDisabled();
+  await page.unroute('**/api/leftovers?*');
+  await page.getByRole('button', { name: 'Discard and check saved', exact: true }).click();
+  await expect(input).toHaveValue('7.00');
+  await expect(finish).toBeEnabled();
 });
