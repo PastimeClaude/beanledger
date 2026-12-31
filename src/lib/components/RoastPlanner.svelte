@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { localToday } from '$lib/packaging-runout';
   import './workspace-actions.css';
   import { onMount } from 'svelte';
   import type { RoastGroup, Product, Order, BatchOverride, CsvFormat } from '$lib/types';
@@ -20,7 +21,7 @@
     initialDate?: string;
   }
 
-  let { initialDate = new Date().toISOString().slice(0, 10) }: Props = $props();
+  let { initialDate = localToday() }: Props = $props();
 
   let groups = $state<RoastGroup[]>([]);
   let products = $state<Product[]>([]);
