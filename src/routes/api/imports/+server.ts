@@ -2,6 +2,7 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { query, withTransaction } from '$lib/db';
 import { DayFinishedError } from '$lib/server/validate';
+import { assertDayOpen } from '$lib/server/day-lock';
 
 /**
  * GET /api/imports?date=YYYY-MM-DD
@@ -54,13 +55,24 @@ export const DELETE: RequestHandler = async ({ url, locals }) => {
 
   // Keep source records and expanded orders consistent if deletion fails.
   const finished = await withTransaction(async client => {
-    // A finished day keeps its imports until it's reopened.
-    const day = await client.query<{ status: string }>(
-      `SELECT d.status FROM imports i JOIN production_days d ON d.tenant_id = i.tenant_id AND d.production_date = i.production_date
-       WHERE i.id = $1 AND i.tenant_id = $2 FOR SHARE OF d`,
-      [importId, locals.tenant!.id]
+    const tenantId = locals.tenant!.id;
+    // Lock the import and every one of its lines first. A line can have been
+    // moved to another day, so every day the batch touches must be open, and
+    // a move can't land while this runs.
+    const imp = await client.query<{ day: string }>(
+      'SELECT production_date::text AS day FROM imports WHERE id = $1 AND tenant_id = $2 FOR UPDATE',
+      [importId, tenantId]
     );
-    if (day.rows[0]?.status === 'completed') return true;
+    if (!imp.rows[0]) return false;
+    const lines = await client.query<{ day: string }>(
+      'SELECT production_date::text AS day FROM orders WHERE import_batch_id = $1 AND tenant_id = $2 FOR UPDATE',
+      [importId, tenantId]
+    );
+    const days = [...new Set([imp.rows[0].day, ...lines.rows.map(r => r.day)])].sort();
+    for (const day of days) {
+      try { await assertDayOpen(client, tenantId, day); }
+      catch (err) { if (err instanceof DayFinishedError) return true; throw err; }
+    }
     await client.query(
       'DELETE FROM orders WHERE import_batch_id = $1 AND tenant_id = $2',
       [importId, locals.tenant!.id]

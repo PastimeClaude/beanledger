@@ -126,7 +126,8 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
     const productionDate = requireDate(body, 'production_date');
     return withTransaction(async (client) => {
       // Neither the day it's on nor the day it moves to may be finished.
-      const current = await client.query<{ day: string }>('SELECT production_date::text AS day FROM orders WHERE id = $1 AND tenant_id = $2', [orderId, tenantId]);
+      // Lock the line so a concurrent move or import delete sees one answer.
+      const current = await client.query<{ day: string }>('SELECT production_date::text AS day FROM orders WHERE id = $1 AND tenant_id = $2 FOR UPDATE', [orderId, tenantId]);
       if (!current.rows[0]) return json({ error: 'Order not found' }, { status: 404 });
       for (const day of [...new Set([current.rows[0].day, productionDate])].sort()) await assertDayOpen(client, tenantId, day);
       const result = await client.query(
@@ -159,7 +160,7 @@ export const DELETE: RequestHandler = async ({ url, locals }) => {
       if (bundled.rows.length) return json({error:'Bundle components cannot be removed individually. Delete the source import to remove the bundle.'},{status:409});
       const orderId = paramId(id, 'id');
       return withTransaction(async (client) => {
-        const found = await client.query<{ day: string }>('SELECT production_date::text AS day FROM orders WHERE id = $1 AND tenant_id = $2', [orderId, tenantId]);
+        const found = await client.query<{ day: string }>('SELECT production_date::text AS day FROM orders WHERE id = $1 AND tenant_id = $2 FOR UPDATE', [orderId, tenantId]);
         if (!found.rows[0]) return json({ error: 'Order not found' }, { status: 404 });
         await assertDayOpen(client, tenantId, found.rows[0].day);
         await client.query('DELETE FROM orders WHERE id = $1 AND tenant_id = $2', [orderId, tenantId]);

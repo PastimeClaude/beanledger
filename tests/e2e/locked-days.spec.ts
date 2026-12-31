@@ -118,3 +118,55 @@ test('the planner locks a finished day and can reopen it', async ({ page }) => {
   await expect(page.locator('.leftover-input').first()).toBeEnabled();
   await expect(plan.locator('.remove-order')).toHaveCount(2);
 });
+
+test('an import whose line moved to a finished day cannot be deleted, and nothing is lost', async ({ page }) => {
+  const api = page.request;
+  const { product, format } = await setup(api);
+  const csvText = 'Name,Qty\nSure Thing - 12oz,2\nSure Thing - 12oz,3';
+  // Not combined, so the import has two lines.
+  await api.put(`/api/csv-formats`, { data: { ...format, config: { ...format.config, aggregate: false } } });
+  expect((await api.post('/api/orders/import', { data: { csvText, productionDate: D1, formatId: format.id, confirm: true } })).ok()).toBe(true);
+  await api.post('/api/production-days', { data: { production_date: D1, status: 'active' } });
+  await api.post('/api/production-days', { data: { production_date: D2, status: 'scheduled' } });
+  const lines: { id: string; qty: number; product_id: string }[] = await (await api.get(`/api/orders?date=${D1}`)).json();
+  expect(lines).toHaveLength(2);
+  // Move one imported line to D2, then finish D2.
+  const moved = lines.find(l => l.qty === 3)!;
+  expect((await api.put('/api/orders', { data: { id: moved.id, product_id: product.id, qty: 3, production_date: D2 } })).ok()).toBe(true);
+  expect((await api.patch(`/api/production-days/${D2}`, { data: { status: 'completed' } })).ok()).toBe(true);
+
+  // D1 is open, but the batch reaches finished D2, so the delete is refused whole.
+  const { imports } = await (await api.get(`/api/imports?date=${D1}`)).json();
+  const res = await api.delete(`/api/imports?id=${imports[0].id}`);
+  expect(res.status()).toBe(409);
+  expect((await res.json()).error).toContain('finished');
+  expect((await (await api.get(`/api/orders?date=${D1}`)).json()).map((o: { qty: number }) => o.qty)).toEqual([2]);
+  expect((await (await api.get(`/api/orders?date=${D2}`)).json()).map((o: { qty: number }) => o.qty)).toEqual([3]);
+  expect((await (await api.get(`/api/imports?date=${D1}`)).json()).imports).toHaveLength(1);
+
+  // Reopen D2 and the delete goes through on both days.
+  expect((await api.patch(`/api/production-days/${D2}`, { data: { status: 'scheduled' } })).ok()).toBe(true);
+  expect((await api.delete(`/api/imports?id=${imports[0].id}`)).ok()).toBe(true);
+  expect(await (await api.get(`/api/orders?date=${D1}`)).json()).toEqual([]);
+  expect(await (await api.get(`/api/orders?date=${D2}`)).json()).toEqual([]);
+});
+
+test('a move racing an import delete never leaves a line behind', async ({ page }) => {
+  const api = page.request;
+  const { product, format } = await setup(api);
+  await api.post('/api/production-days', { data: { production_date: D1, status: 'active' } });
+  for (let round = 0; round < 5; round++) {
+    expect((await api.post('/api/orders/import', { data: { csvText: 'Name,Qty\nSure Thing - 12oz,2', productionDate: D1, formatId: format.id, confirm: true } })).ok()).toBe(true);
+    const [line] = await (await api.get(`/api/orders?date=${D1}`)).json();
+    const { imports } = await (await api.get(`/api/imports?date=${D1}`)).json();
+    const [move, del] = await Promise.all([
+      api.put('/api/orders', { data: { id: line.id, product_id: product.id, qty: 2, production_date: D2 } }),
+      api.delete(`/api/imports?id=${imports[0].id}`)
+    ]);
+    expect(del.ok()).toBe(true);
+    expect([200, 404]).toContain(move.status());
+    // Whichever came first, the import's line is gone from both days.
+    expect(await (await api.get(`/api/orders?date=${D1}`)).json()).toEqual([]);
+    expect(await (await api.get(`/api/orders?date=${D2}`)).json()).toEqual([]);
+  }
+});
