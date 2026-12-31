@@ -92,7 +92,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         let key: string | null = null;
         for (const question of found.questions) {
           const k = questionKey(question);
-          key ??= k;
+          // Name resolution precedes mapping, even when a column also needs an answer.
+          if (!key || question.source === 'name') key = k;
           const q = grindQuestions.get(k) ?? { ...question, key:k, records:[], names:[] };
           if (row.record) q.records.push(row.record);
           if (!q.names.includes(row.productName)) q.names.push(row.productName);
@@ -110,7 +111,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
           if (!seen) { tally.set(k, { ...row }); continue; }
           seen.quantity += row.quantity;
           seen.grindConflict ??= row.grindConflict;
-          seen.grindQuestion ??= row.grindQuestion;
+          if (!seen.grindQuestion || row.grindNamePending) seen.grindQuestion = row.grindQuestion;
           seen.grindNamePending ||= row.grindNamePending;
         }
         plainRows = [...tally.values()];
