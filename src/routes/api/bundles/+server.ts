@@ -4,12 +4,14 @@ import { withTransaction } from '$lib/db';
 import { newId } from '$lib/server/ids';
 import { loadBundles } from '$lib/server/bundles';
 import { cycleStart, nextCycle, cycleLabel, scheduledWindow, type BundleComponent } from '$lib/bundles';
-import { handle, readBody, requireString, requireDate, requireId, requireEnum, requireNumber, optionalBoolean, paramId, ValidationError } from '$lib/server/validate';
+import { handle, readBody, requireString, requireDate, requireId, requireEnum, requireNumber, optionalBoolean, paramDate, paramId, ValidationError } from '$lib/server/validate';
 
-export const GET: RequestHandler = async ({ locals }) => {
+export const GET: RequestHandler = async ({ locals, url }) => {
   if (!locals.tenant) return json({ error: 'Unauthorized' }, { status: 401 });
-  const today = new Date().toISOString().slice(0, 10);
-  return handle('List bundles', async () => json({ bundles: await loadBundles(locals.tenant!.id), today, current: cycleStart(today), next: nextCycle(today) }));
+  return handle('List bundles', async () => {
+    const today = paramDate(url.searchParams.get('today') ?? new Date().toISOString().slice(0, 10), 'today');
+    return json({ bundles: await loadBundles(locals.tenant!.id), today, current: cycleStart(today), next: nextCycle(today) });
+  });
 };
 
 export const POST: RequestHandler = async ({ request, locals }) => {

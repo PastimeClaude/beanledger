@@ -39,3 +39,14 @@ it('gives each grind its own line but counts a product once', () => {
   expect(list.productCount).toBe(1);
   expect(list.totalQty).toBe(6);
 });
+it('takes shelf bags off the count to bag, by product and grind', () => {
+  const groups = [{ id: 'b', label: 'House', type: 'blend' }] as RoastGroup[];
+  const products = [{ id: 'p1', name: 'House 12oz', group_id: 'b', lbs: .75 }] as Product[];
+  const orders = [{ product_id: 'p1', qty: 6 }, { product_id: 'p1', qty: 2, grind: 'Espresso' }] as Order[];
+  const list = buildPickList(orders, products, groups, { 'p1|': 2, 'p1|Drip': 5, 'p1|Espresso': 9 });
+  expect(list.groups[0].items.map(i => [i.grind, i.ordered, i.fromShelf, i.qty])).toEqual([[null, 6, 2, 4], ['Espresso', 2, 2, 0]]);
+  expect(list.totalQty).toBe(4);
+  expect(list.totalFromShelf).toBe(4);
+  expect(list.groups[0].totalLbs).toBeCloseTo(3);
+  expect(list.sizes).toEqual([{ lbs: .75, qty: 4 }]);
+});

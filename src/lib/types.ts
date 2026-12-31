@@ -58,6 +58,8 @@ export interface Order {
   import_batch_id?: string | null; // NULL = manual, non-NULL = CSV import
   /** NULL = Whole Bean */
   grind?: string | null;
+  /** production_date as YYYY-MM-DD, whatever the server's time zone */
+  production_day?: string;
 }
 
 export interface Leftover {

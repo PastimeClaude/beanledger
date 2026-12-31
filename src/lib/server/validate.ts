@@ -7,7 +7,13 @@
 import { json } from '@sveltejs/kit';
 
 export class ValidationError extends Error {
-  readonly status = 400;
+  readonly status: number = 400;
+}
+
+/** A finished roast day is read-only until it's reopened. */
+export class DayFinishedError extends ValidationError {
+  override readonly status = 409;
+  constructor() { super('This roast day is finished. Reopen it to change its orders, imports or carryover.'); }
 }
 
 const ID_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/;
@@ -142,7 +148,7 @@ export async function handle(what: string, fn: () => Promise<Response>): Promise
     return await fn();
   } catch (err) {
     if (err instanceof ValidationError) {
-      return json({ error: err.message }, { status: 400 });
+      return json({ error: err.message }, { status: err.status });
     }
     console.error(`${what} failed:`, err);
     return json({ error: `${what} failed` }, { status: 500 });
