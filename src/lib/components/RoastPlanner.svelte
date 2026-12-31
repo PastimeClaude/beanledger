@@ -34,6 +34,9 @@
   // A failed read is not an empty shelf: it would roast bags already bagged.
   let shelfError = $state('');
   let shelfLoading = $state(false);
+  // True until the latest shelf read has come back and been parsed. Until
+  // then the plan doesn't know which bags are on hand, so Finish waits.
+  let shelfPending = $state(true);
   async function readShelf(res: Response | null) {
     const data = res?.ok ? await res.json().catch(() => null) : null;
     if (!Array.isArray(data)) {
@@ -45,11 +48,7 @@
   }
   async function retryShelf() {
     shelfLoading = true;
-    const version = ++shelfVersion;
-    try {
-      const res = await fetch(`/api/shelf?date=${productionDate}`).catch(() => null);
-      if (version === shelfVersion) await readShelf(res);
-    }
+    try { await loadShelf(); }
     finally { shelfLoading = false; }
   }
   let batchOverrides = $state<Record<string, BatchSize>>({});
@@ -144,9 +143,16 @@
   /** The shelf has its own error and retry, separate from the other inputs. */
   async function loadShelf() {
     const version = ++shelfVersion;
+    shelfPending = true;
     const res = await fetch(`/api/shelf?date=${productionDate}`).catch(() => null);
-    if (version === shelfVersion) await readShelf(res);
+    if (version !== shelfVersion) return;
+    await readShelf(res);
+    // Only the latest read, once parsed, settles it.
+    if (version === shelfVersion) shelfPending = false;
   }
+
+  /** Finish needs the latest plan inputs and the latest shelf, both read successfully. */
+  const finishBlocked = $derived(unavailable || shelfPending || !!shelfError);
 
   async function loadProductionDayStatus() {
     try {
@@ -207,13 +213,13 @@
   }
 
   function finishRoastDay() {
-    if (unavailable || shelfError) return;
+    if (finishBlocked) return;
     showLeftoverConfirm = true;
   }
 
   async function confirmFinishRoastDay(closing: Record<string, number>, bagged: Record<string, number> = {}) {
     showLeftoverConfirm = false;
-    if (unavailable) return;
+    if (finishBlocked) return;
 
     try {
       // Completing the day makes the server commit packaging usage and
@@ -482,7 +488,7 @@
         <button class="active-button" onclick={markAsActive}>Mark as Active</button>
       {/if}
       {#if dayStatus === 'active' || dayStatus === 'scheduled'}
-        <button class="finish-button" onclick={finishRoastDay} disabled={unavailable || !!shelfError} title={shelfError ? 'Load the shelf bags first' : planError ? 'Load the roast plan first' : undefined}>Finish Roast Day</button>
+        <button class="finish-button" onclick={finishRoastDay} disabled={finishBlocked} title={shelfError ? 'Load the shelf bags first' : planError ? 'Load the roast plan first' : finishBlocked ? 'Still loading' : undefined}>Finish Roast Day</button>
       {/if}
       {#if dayLocked}
         <button class="active-button" onclick={reopenDay} disabled={reopening}>{reopening ? 'Reopening…' : 'Reopen Day'}</button>
@@ -494,6 +500,9 @@
     <p role="alert" class="extra-error">{planError} <button onclick={() => loadInputs()} disabled={planLoading}>Retry</button></p>
   {:else if planLoading && !planReady}
     <p role="status">Loading roast plan…</p>
+  {/if}
+  {#if shelfPending && !shelfError && planReady}
+    <p role="status">Reading the shelf bags…</p>
   {/if}
   {#if shelfError}
     <div class="shelf-error" role="alert">{shelfError} <button type="button" onclick={retryShelf} disabled={shelfLoading}>{shelfLoading ? 'Retrying…' : 'Retry'}</button></div>

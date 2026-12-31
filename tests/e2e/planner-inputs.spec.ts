@@ -97,3 +97,33 @@ test('a refresh with a failed shelf read and another failed input needs both ret
   await shelfAlert.getByRole('button', { name: 'Retry' }).click();
   await expect(finish).toBeEnabled();
 });
+
+test('Finish waits for the first shelf read, and the totals take the bags on hand before it opens', async ({ page }) => {
+  const api = page.request;
+  await api.post('/api/auth/login', { data: TEST_USER });
+  const date = '2026-11-24';
+  await api.post('/api/production-days', { data: { production_date: date } });
+  await api.post('/api/batch-overrides', { data: { batch_type: 'standard', weight_lbs: 20 } });
+  const group = await (await api.post('/api/groups', { data: { label: 'Shelf', type: 'single_origin', batch_type: 'standard', roast_loss_pct: 0 } })).json();
+  const product = await (await api.post('/api/products', { data: { name: 'Shelf 12oz', lbs: 0.75, group_id: group.id } })).json();
+  await api.post('/api/orders', { data: { product_id: product.id, qty: 4, production_date: date } });
+
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => (release = resolve));
+  // Two bags of Shelf 12oz are already on hand.
+  await page.route('**/api/shelf?*', async route => { await gate; await route.fulfill({ json: [{ product_id: product.id, grind: null, qty: 2 }] }); }, { times: 1 });
+  await page.goto('/planner?date=' + date);
+  const finish = page.locator('.finish-button');
+  const row = page.locator('.ledger tbody tr', { hasText: 'Shelf' }).first();
+  // Every other input and the day status are in; the shelf isn't.
+  await expect(page.locator('.ledger')).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: 'Reading the shelf bags' })).toBeVisible();
+  await expect(finish).toBeDisabled();
+  await expect(row).not.toContainText('from shelf');
+
+  release();
+  // The bags come off the total before Finish is offered.
+  await expect(row).toContainText('−1.50 lb from shelf');
+  await expect(finish).toBeEnabled();
+  await expect(page.getByRole('status').filter({ hasText: 'Reading the shelf bags' })).toHaveCount(0);
+});
