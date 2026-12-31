@@ -94,6 +94,8 @@ export async function writeCompletionSnapshot(
     // Bags filled today for the next roast day, and shelf bags used today.
     bagged: bagged ?? {},
     shelfUsed: shelf.used,
+    // The shelf this day started with, frozen while the day stays finished.
+    shelfIn: shelfMap(shelfItems),
     groups: groups.rows,
     products: products.rows,
     batchOverrides: overrideMap,

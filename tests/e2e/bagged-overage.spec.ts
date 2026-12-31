@@ -110,3 +110,67 @@ test('bagged counts must name your products and be whole bags', async ({ page })
   expect((await api.patch(`/api/production-days/${DAY}`, { data: { status: 'completed', bagged: { [`${twelve.id}|`]: 3 } } })).ok()).toBe(true);
   expect(await (await api.get(`/api/shelf?date=${NEXT}`)).json()).toEqual([{ product_id: twelve.id, grind: null, qty: 3 }]);
 });
+
+/** Finish DAY with four 12oz Whole Bean bags on the shelf for NEXT. */
+async function fourOnShelf(api: APIRequestContext) {
+  const ids = await setup(api);
+  expect((await api.patch(`/api/production-days/${DAY}`, { data: { status: 'completed', bagged: { [`${ids.twelve.id}|`]: 4 } } })).ok()).toBe(true);
+  await order(api, ids.twelve.id, 4, NEXT);
+  await api.post('/api/production-days', { data: { production_date: NEXT, status: 'active' } });
+  return ids;
+}
+
+test('reports use the shelf like the planner, per day, and keep ordered totals gross', async ({ page }) => {
+  const api = page.request;
+  const { group } = await fourOnShelf(api);
+  // No bulk carryover, so the only thing covering an order is the shelf.
+  await api.post('/api/leftovers', { data: { group_id: group.id, lbs: 0 } });
+  await openPlan(page, NEXT);
+  await page.getByRole('button', { name: /^Reports/ }).click();
+  const stats = page.locator('.stats-grid');
+  // Four bags ordered, four on the shelf: nothing to roast, 3.00 lb still ordered.
+  await expect(stats.locator('.stat-card', { hasText: 'Total Batches' })).toContainText('0');
+  await expect(stats.locator('.stat-card', { hasText: 'Total Green Needed' })).toContainText('0.00 lb');
+  await expect(stats.locator('.stat-card', { hasText: 'Total Ordered' })).toContainText('3.00 lb');
+
+  // A range: DAY had no shelf, so its 4 bags still need roasting; NEXT's are covered.
+  await page.locator('.date-range-filter input[type=date]').first().fill(DAY);
+  await page.locator('.date-range-filter input[type=date]').nth(1).fill(NEXT);
+  await expect(stats.locator('.stat-card', { hasText: 'Total Ordered' })).toContainText('6.00 lb');
+  await expect(page.locator('.section', { hasText: 'Batches by Group' })).toContainText('−3.00 lb from shelf');
+  await expect(stats.locator('.stat-card', { hasText: 'Total Batches' })).toContainText('1');
+});
+
+test('a finished day keeps its shelf when the day before is reopened', async ({ page }) => {
+  const api = page.request;
+  const { twelve } = await fourOnShelf(api);
+  expect((await api.patch(`/api/production-days/${NEXT}`, { data: { status: 'completed' } })).ok()).toBe(true);
+  const want = [{ product_id: twelve.id, grind: null, qty: 4 }];
+  expect(await (await api.get(`/api/shelf?date=${NEXT}`)).json()).toEqual(want);
+  // Reopen DAY: its bagged count is no longer final, but NEXT already used those bags.
+  expect((await api.patch(`/api/production-days/${DAY}`, { data: { status: 'scheduled' } })).ok()).toBe(true);
+  expect(await (await api.get(`/api/shelf?date=${NEXT}`)).json()).toEqual(want);
+  // Reopening NEXT itself goes back to the live answer.
+  expect((await api.patch(`/api/production-days/${NEXT}`, { data: { status: 'scheduled' } })).ok()).toBe(true);
+  expect(await (await api.get(`/api/shelf?date=${NEXT}`)).json()).toEqual([]);
+});
+
+test('a failed shelf read is shown, blocks finishing, and a retry picks up the bags', async ({ page }) => {
+  const api = page.request;
+  await fourOnShelf(api);
+  let failures = 1;
+  await page.route(/\/api\/shelf\?/, route => failures-- > 0 ? route.abort('connectionreset') : route.continue());
+  const plan = await openPlan(page, NEXT);
+  const alert = page.getByRole('alert').filter({ hasText: 'Could not read the shelf bags' });
+  await expect(alert).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Finish Roast Day' })).toBeDisabled();
+  // Without the shelf the 4 bags look like they need roasting.
+  const row = plan.getByRole('row').filter({ has: page.getByRole('rowheader', { name: /Sure Thing/ }) }).first();
+  await expect(row).toContainText('3.00 lb');
+
+  await alert.getByRole('button', { name: 'Retry' }).click();
+  await expect(alert).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Finish Roast Day' })).toBeEnabled();
+  await expect(row).toContainText('−3.00 lb from shelf');
+  await expect(row).toContainText('0.00 lb');
+});

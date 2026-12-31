@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyShelf, readBagged, shelfKey, shelfMap, splitShelfKey } from './shelf';
+import { applyShelf, applyShelfByDay, readBagged, shelfKey, shelfMap, splitShelfKey } from './shelf';
 
 describe('shelf keys', () => {
   it('round-trips product and grind, with Whole Bean as empty', () => {
@@ -48,5 +48,17 @@ describe('readBagged', () => {
     expect(() => readBagged({ '|Drip': 1 })).toThrow();
     expect(() => readBagged({ [`p1|${'x'.repeat(41)}`]: 1 })).toThrow();
     expect(() => readBagged([])).toThrow();
+  });
+});
+
+describe('applyShelfByDay', () => {
+  it('uses each day\'s own shelf, never another day\'s', () => {
+    const orders = [
+      { product_id: 'p1', qty: 4, grind: null, production_date: '2026-12-28' },
+      { product_id: 'p1', qty: 4, grind: null, production_date: '2026-12-29T08:00:00.000Z' }
+    ];
+    const r = applyShelfByDay(orders, { '2026-12-29': { 'p1|': 6 } });
+    expect(r.orders).toEqual([orders[0]]);
+    expect(r.usedByDay).toEqual({ '2026-12-29': { 'p1|': 4 } });
   });
 });

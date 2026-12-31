@@ -61,3 +61,28 @@ export function readBagged(value: unknown): Record<string, number> | undefined {
   }
   return out;
 }
+
+/**
+ * applyShelf for a run of days: each day's orders use that day's shelf only,
+ * since bags cover one roast day. Returns the orders left to roast across the
+ * days and the shelf bags used per day.
+ */
+export function applyShelfByDay<O extends Pick<Order, 'product_id' | 'qty' | 'grind' | 'production_date' | 'production_day'>>(
+  orders: O[],
+  shelfByDay: Record<string, Record<string, number>>
+): { orders: O[]; usedByDay: Record<string, Record<string, number>> } {
+  const byDay = new Map<string, O[]>();
+  for (const order of orders) {
+    const day = order.production_day ?? String(order.production_date).slice(0, 10);
+    const list = byDay.get(day);
+    if (list) list.push(order); else byDay.set(day, [order]);
+  }
+  const out: O[] = [];
+  const usedByDay: Record<string, Record<string, number>> = {};
+  for (const [day, dayOrders] of byDay) {
+    const { orders: left, used } = applyShelf(dayOrders, shelfByDay[day] ?? {});
+    out.push(...left);
+    if (Object.keys(used).length) usedByDay[day] = used;
+  }
+  return { orders: out, usedByDay };
+}

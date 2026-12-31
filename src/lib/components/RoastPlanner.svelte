@@ -29,6 +29,23 @@
   let leftovers = $state<Record<string, number>>({});
   // Bags bagged at the end of the last roast day. They fill matching orders first.
   let shelf = $state<Record<string, number>>({});
+  // A failed read is not an empty shelf: it would roast bags already bagged.
+  let shelfError = $state('');
+  let shelfLoading = $state(false);
+  async function readShelf(res: Response | null) {
+    const data = res?.ok ? await res.json().catch(() => null) : null;
+    if (!Array.isArray(data)) {
+      shelfError = 'Could not read the shelf bags for this day, so roast numbers may be too high. Retry before finishing the day.';
+      return;
+    }
+    shelf = shelfMap(data as ShelfItem[]);
+    shelfError = '';
+  }
+  async function retryShelf() {
+    shelfLoading = true;
+    try { await readShelf(await fetch(`/api/shelf?date=${productionDate}`).catch(() => null)); }
+    finally { shelfLoading = false; }
+  }
   let batchOverrides = $state<Record<string, BatchSize>>({});
   let selectedProductId = $state('');
   let qty = $state(1);
@@ -86,7 +103,7 @@
       fetch(`/api/orders?date=${productionDate}`),
       fetch(`/api/leftovers?date=${productionDate}`),
       fetch(`/api/extra-batches?date=${productionDate}`),
-      fetch(`/api/shelf?date=${productionDate}`)
+      fetch(`/api/shelf?date=${productionDate}`).catch(() => null)
     ]);
 
     groups = await groupsRes.json();
@@ -101,8 +118,7 @@
       leftovers = {};
     }
 
-    const shelfData: ShelfItem[] = shelfRes.ok ? await shelfRes.json() : [];
-    shelf = Array.isArray(shelfData) ? shelfMap(shelfData) : {};
+    await readShelf(shelfRes);
 
     const extrasData = extrasRes.ok ? await extrasRes.json() : [];
     extras = Array.isArray(extrasData)
@@ -412,10 +428,14 @@
         <button class="active-button" onclick={markAsActive}>Mark as Active</button>
       {/if}
       {#if dayStatus === 'active' || dayStatus === 'scheduled'}
-        <button class="finish-button" onclick={finishRoastDay}>Finish Roast Day</button>
+        <button class="finish-button" onclick={finishRoastDay} disabled={!!shelfError} title={shelfError ? 'Load the shelf bags first' : undefined}>Finish Roast Day</button>
       {/if}
     </div>
   </div>
+
+  {#if shelfError}
+    <div class="shelf-error" role="alert">{shelfError} <button type="button" onclick={retryShelf} disabled={shelfLoading}>{shelfLoading ? 'Retrying…' : 'Retry'}</button></div>
+  {/if}
 
   {#if archivedBundleLines.length}
     <div class="archived-flag" role="status">
@@ -528,6 +548,7 @@
 {#if showReports}
   <Reports
     {orders}
+    {shelf}
     {products}
     {groups}
     {leftovers}
@@ -936,6 +957,9 @@
   .stepper button:disabled { opacity: .4; }
   .stepper output { min-width: 44px; text-align: center; font-weight: 700; }
   .extra-note { display: block; font-size: 11px; font-weight: 400; color: var(--text-muted); margin-top: 4px; }
+  .shelf-error { margin: 0 0 16px; padding: 10px 14px; border: 1px solid var(--danger); color: var(--danger); background: var(--bg-raised); font-size: 12px; }
+  .shelf-error button { margin-left: 8px; font: inherit; }
+  .finish-button:disabled { opacity: .5; cursor: not-allowed; }
   .shelf-note { display: block; font-size: 11px; font-weight: 400; color: var(--ok-text); margin-top: 4px; }
   .extra-note.on, .has-extra, .has-extra small { color: var(--flag); }
   .extra-row { background: color-mix(in srgb, var(--flag) 7%, transparent); }
