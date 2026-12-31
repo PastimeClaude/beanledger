@@ -230,3 +230,27 @@ test('a carryover edit refused because the day was finished elsewhere is put bac
   await expect(page.getByRole('status').filter({ hasText: 'This roast day is finished' })).toBeVisible();
   expect(((await (await api.get(`/api/leftovers?date=${D1}`)).json()) as { lbs: number }[]).map(r => r.lbs)).toEqual([3]);
 });
+
+test('a group whose only link to a finished day is an extra batch cannot be deleted', async ({ page }) => {
+  const api = page.request;
+  expect((await api.post('/api/auth/login', { data: TEST_USER })).ok()).toBe(true);
+  await api.post('/api/batch-overrides', { data: { batch_type: 'standard', weight_lbs: 20 } });
+  const group = await (await api.post('/api/groups', { data: { label: 'Kenya', batch_type: 'standard', type: 'single_origin', roast_loss_pct: 15 } })).json();
+  await api.post('/api/production-days', { data: { production_date: D1, status: 'active' } });
+  expect((await api.put('/api/extra-batches', { data: { production_date: D1, group_id: group.id, extra: 1 } })).ok()).toBe(true);
+
+  // The preview opens before the day is finished.
+  const before = await (await api.get(`/api/catalog/delete-impact?group=${group.id}`)).json();
+  expect(before.orders).toBe(0);
+  expect(before.blocked).toBeNull();
+  expect((await api.patch(`/api/production-days/${D1}`, { data: { status: 'completed' } })).ok()).toBe(true);
+
+  const res = await api.delete(`/api/groups?id=${group.id}&permanent=true&expect=${before.fingerprint}`);
+  expect(res.status()).toBe(409);
+  expect((await res.json()).code).toBe('blocked');
+  expect(await (await api.get(`/api/extra-batches?date=${D1}`)).json()).toHaveLength(1);
+
+  const now = await (await api.get(`/api/catalog/delete-impact?group=${group.id}`)).json();
+  expect(now.finished_days).toEqual([D1]);
+  expect(now.blocked).toContain('extra batches on a finished roast day');
+});

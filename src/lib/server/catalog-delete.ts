@@ -13,8 +13,9 @@ export type DeleteImpact = {
   /** Bundles imported with one of the products, by name. Deleting would take
    *  those component orders out of an imported bundle, so these block too. */
   bundle_imports: string[];
-  /** Finished roast days with orders for these products, oldest first. A
-   *  finished day is locked, so these block until the days are reopened. */
+  /** Finished roast days with orders for these products, or (for a group)
+   *  its extra batches, oldest first. A finished day is locked, so these
+   *  block until the days are reopened. */
   finished_days: string[];
   /** Identifies exactly which products and orders the numbers above cover.
    *  A delete must send it back, so nothing that arrived after the dialog
@@ -100,7 +101,16 @@ export async function deleteImpact(client: Client, tenantId: string, target: Del
         [tenantId, ids]
       )).rows.map((r) => r.name)
     : [];
-  const days = [...new Set(orders.map((o) => o.production_date))].sort();
+  // A group's extra batches cascade with it, so their days count too, even
+  // a day with no orders for the group. Deleting one product leaves the
+  // group's extras alone.
+  const extraDays = 'group' in target
+    ? (await client.query<{ day: string }>(
+        'SELECT DISTINCT production_date::text AS day FROM extra_batches WHERE tenant_id = $1 AND group_id = $2',
+        [tenantId, target.group]
+      )).rows.map((r) => r.day)
+    : [];
+  const days = [...new Set([...orders.map((o) => o.production_date), ...extraDays])].sort();
   const dayRows = days.length
     ? (await client.query<{ day: string; status: string }>(
         `SELECT production_date::text AS day, status FROM production_days
@@ -130,7 +140,7 @@ export async function deleteImpact(client: Client, tenantId: string, target: Del
 export function blockedReason(impact: DeleteImpact): string | null {
   if (impact.finished_days.length) {
     const n = impact.finished_days.length;
-    return `It has orders on ${n === 1 ? 'a finished roast day' : `${n} finished roast days`} (${impact.finished_days.join(', ')}). Finished days are locked, so reopen ${n === 1 ? 'that day' : 'those days'} first, or archive it instead.`;
+    return `It has orders or extra batches on ${n === 1 ? 'a finished roast day' : `${n} finished roast days`} (${impact.finished_days.join(', ')}). Finished days are locked, so reopen ${n === 1 ? 'that day' : 'those days'} first, or archive it instead.`;
   }
   if (impact.bundle_imports.length) {
     const names = impact.bundle_imports.map((n) => `“${n}”`).join(', ');
