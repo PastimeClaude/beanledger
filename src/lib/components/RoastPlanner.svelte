@@ -143,11 +143,13 @@
   }
 
   function finishRoastDay() {
+    if (hasEdits) return;
     showLeftoverConfirm = true;
   }
 
   async function confirmFinishRoastDay(closing: Record<string, number>) {
     showLeftoverConfirm = false;
+    if (hasEdits) return;
 
     try {
       // Completing the day makes the server commit packaging usage and
@@ -323,13 +325,31 @@
     }
   }
 
+  type CarryEdit = { value: number; error: string };
+  let edits = $state<Record<string, CarryEdit>>({});
+  const hasEdits = $derived(Object.keys(edits).length > 0);
+
   async function updateLeftover(groupId: string, value: number, componentId?: string) {
-    leftovers[leftoverKey(groupId, componentId)] = value;
-    await fetch('/api/leftovers', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ group_id: groupId, component_id: componentId, lbs: value })
-    });
+    const key = leftoverKey(groupId, componentId);
+    // Serialize writes to this input. Other coffees can still save independently.
+    if (edits[key] && !edits[key].error) return;
+    edits[key] = { value, error: '' };
+    try {
+      const res = await fetch('/api/leftovers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ group_id: groupId, component_id: componentId, lbs: value, date: productionDate })
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        edits[key].error = body.error || 'Could not save carryover.';
+        return;
+      }
+      leftovers[key] = value;
+      delete edits[key];
+    } catch {
+      edits[key].error = 'Could not verify this save. Check your connection.';
+    }
   }
 
   function formatProductionDate(dateStr: string) {
@@ -339,6 +359,26 @@
   }
 
 </script>
+
+{#snippet carryInput(groupId: string, label: string, componentId?: string)}
+  {@const key = leftoverKey(groupId, componentId)}
+  {@const edit = edits[key]}
+  <input aria-label="{label} leftover ({unitLabel($units)})" type="number" step="0.01"
+    class="leftover-input" class:component-leftover={!!componentId}
+    disabled={!!edit && !edit.error}
+    value={toUnits(edit?.value ?? leftovers[key] ?? 0, $units).toFixed(2)}
+    onchange={(e) => {
+      const lbs = parseWeight(e.currentTarget.value, $units);
+      if (Number.isFinite(lbs)) updateLeftover(groupId, lbs, componentId);
+      else e.currentTarget.value = toUnits(edit?.value ?? leftovers[key] ?? 0, $units).toFixed(2);
+    }}
+    onwheel={(e) => e.currentTarget.blur()} />
+  {#if edit?.error}
+    <small role="alert">{edit.error} Plan uses the last saved amount.
+      <button onclick={() => updateLeftover(groupId, edit.value, componentId)}>Retry</button>
+    </small>
+  {:else if edit}<small role="status">Saving…</small>{/if}
+{/snippet}
 
 <svelte:head><title>Roast plan · {formatProductionDate(productionDate)} · Bean Ledger</title></svelte:head>
 
@@ -394,7 +434,7 @@
         <button class="active-button" onclick={markAsActive}>Mark as Active</button>
       {/if}
       {#if dayStatus === 'active' || dayStatus === 'scheduled'}
-        <button class="finish-button" onclick={finishRoastDay}>Finish Roast Day</button>
+        <button class="finish-button" onclick={finishRoastDay} disabled={hasEdits}>Finish Roast Day</button>
       {/if}
     </div>
   </div>
@@ -444,10 +484,7 @@
               {:else}{group.label}<small>No orders</small>{/if}
             </th>
             <td role="cell"><span class="mobile-label" aria-hidden="true">Total</span>{formatWeight(calc.totalLbs, $units)}</td>
-            <td role="cell"><span class="mobile-label" aria-hidden="true">Leftover</span><input aria-label="{group.label} leftover ({unitLabel($units)})" type="number" step="0.01" class="leftover-input"
-              value={toUnits(leftovers[group.id] ?? 0, $units).toFixed(2)}
-              onchange={(e) => { const lbs = parseWeight(e.currentTarget.value, $units); updateLeftover(group.id, isFinite(lbs) ? lbs : 0); }}
-              onwheel={(e) => e.currentTarget.blur()} /></td>
+            <td role="cell"><span class="mobile-label" aria-hidden="true">Leftover</span>{@render carryInput(group.id, group.label)}</td>
             <td role="cell" class="needed"><span class="mobile-label" aria-hidden="true">Needed</span>{calc.needed > 0 ? formatWeight(calc.needed, $units) : '—'}
               {#if calc.needed > 0 && calc.roastLossPct > 0 && calc.blendMethod !== 'post'}<small>green ({calc.roastLossPct}% loss)</small>{:else if calc.needed > 0 && calc.blendMethod === 'post'}<small>green, all components</small>{/if}
             </td>
@@ -467,10 +504,7 @@
             <tr role="row" class="component-row" class:idle={calc.totalLbs === 0 && component.extraBatches === 0} class:extra-row={component.extraBatches > 0}>
               <th role="rowheader" scope="row"><span class="branch" aria-hidden="true">{i === calc.components.length - 1 ? '└─' : '├─'}</span>{component.name} <small>{component.pct}%</small></th>
               <td role="cell"><span class="mobile-label" aria-hidden="true">Share</span>{calc.totalLbs > 0 ? formatWeight(component.share, $units) : '—'}</td>
-              <td role="cell"><span class="mobile-label" aria-hidden="true">Leftover</span><input aria-label="{group.label}: {component.name} leftover ({unitLabel($units)})" type="number" step="0.01" class="leftover-input component-leftover"
-                value={toUnits(leftovers[leftoverKey(group.id, component.id)] ?? 0, $units).toFixed(2)}
-                onchange={(e) => { const lbs = parseWeight(e.currentTarget.value, $units); updateLeftover(group.id, isFinite(lbs) ? lbs : 0, component.id); }}
-                onwheel={(e) => e.currentTarget.blur()} /></td>
+              <td role="cell"><span class="mobile-label" aria-hidden="true">Leftover</span>{@render carryInput(group.id, `${group.label}: ${component.name}`, component.id)}</td>
               <td role="cell" class:needed={component.needed > 0}><span class="mobile-label" aria-hidden="true">Needed</span>{component.needed > 0 ? formatWeight(component.needed, $units) : '—'}
                 {#if component.needed > 0 && component.roastLossPct !== calc.roastLossPct}<small>green ({component.roastLossPct}% loss)</small>{/if}</td>
               <td role="cell" class="predicted" class:has-extra={component.extraBatches > 0}><span class="mobile-label" aria-hidden="true">Pred. leftover</span>{calc.totalLbs > 0 || component.extraBatches > 0 ? formatWeight(component.predictedLeftover, $units) : '—'}
