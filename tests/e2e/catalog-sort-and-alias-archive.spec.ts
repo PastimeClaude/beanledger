@@ -120,3 +120,36 @@ test('alias search stays inside the current tab, and select-all takes only those
   await expect(page.getByLabel('Select alias Subscription A')).toBeChecked();
   await expect(page.getByLabel('Select alias Subscription C')).toBeChecked();
 });
+
+test('a selected alias that moves tabs on its own leaves the selection, so bulk actions never reach it', async ({ page }) => {
+  const api = page.request;
+  await setup(api);
+  await openCatalog(page, /^Aliases \(/);
+  page.on('dialog', d => d.accept());
+  const row = (name: string) => page.locator('.table-container tbody tr', { hasText: name });
+
+  // Select B, archive it with its own status button: the selection clears.
+  await page.getByLabel('Select alias Subscription B').check();
+  await expect(page.locator('.bulk-bar')).toContainText('1 selected');
+  await row('Subscription B').getByRole('button', { name: 'Active', exact: true }).click();
+  await expect(row('Subscription B')).toHaveCount(0);
+  await expect(page.locator('.bulk-bar')).toHaveCount(0);
+
+  // Select A and B... B is gone from this tab, so select A and C, delete: B survives.
+  await page.getByLabel('Select alias Subscription A').check();
+  await page.getByRole('button', { name: 'Delete selected aliases' }).click();
+  await expect(row('Subscription A')).toHaveCount(0);
+  let stored: { alias_name: string; active: boolean }[] = await (await api.get('/api/aliases')).json();
+  expect(stored.map(a => `${a.alias_name}|${a.active}`).sort()).toEqual(['Subscription B|false', 'Subscription C|true']);
+
+  // The other direction: on Archived, select B and restore it on its own.
+  await page.getByRole('button', { name: 'Archived', exact: true }).click();
+  await expect(row('Subscription B')).toHaveCount(1);
+  await page.getByLabel('Select alias Subscription B').check();
+  await expect(page.locator('.bulk-bar')).toContainText('1 selected');
+  await row('Subscription B').getByRole('button', { name: 'Inactive', exact: true }).click();
+  await expect(row('Subscription B')).toHaveCount(0);
+  await expect(page.locator('.bulk-bar')).toHaveCount(0);
+  stored = await (await api.get('/api/aliases')).json();
+  expect(stored.map(a => `${a.alias_name}|${a.active}`).sort()).toEqual(['Subscription B|true', 'Subscription C|true']);
+});

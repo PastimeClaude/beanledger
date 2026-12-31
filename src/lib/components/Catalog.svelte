@@ -159,6 +159,27 @@
       : visibleAliases
   );
 
+  // Selections only ever hold rows you can see on the current tab and search.
+  // A row that leaves the view (archived or restored on its own, filtered
+  // out, deleted) drops out, so a bulk action never reaches a hidden row.
+  const onlyVisible = (selected: Set<string>, rows: { id: string }[]) => {
+    const visible = new Set(rows.map(r => r.id));
+    return new Set([...selected].filter(id => visible.has(id)));
+  };
+  $effect(() => {
+    const keep = onlyVisible(selectedAliasIds, filteredAliases);
+    if (keep.size !== selectedAliasIds.size) selectedAliasIds = keep;
+  });
+  $effect(() => {
+    const keep = onlyVisible(selectedProductIds, filteredProducts);
+    if (keep.size !== selectedProductIds.size) selectedProductIds = keep;
+  });
+  $effect(() => {
+    const keep = onlyVisible(selectedGroupIds, filteredGroups);
+    if (keep.size !== selectedGroupIds.size) selectedGroupIds = keep;
+  });
+  const without = (set: Set<string>, id: string) => { const next = new Set(set); next.delete(id); return next; };
+
   const sortedAliases = $derived(sortRows(filteredAliases, aliasSort, (a, key) =>
     key === 'name' ? a.alias_name : key === 'product' ? productName(a.product_id) : a.active));
 
@@ -283,12 +304,13 @@
   }
 
   async function archiveSelectedProducts() {
-    if (selectedProductIds.size === 0) return;
-    if (!confirm(`Archive ${selectedProductIds.size} product(s)?`)) return;
+    const ids = [...onlyVisible(selectedProductIds, filteredProducts)];
+    if (ids.length === 0) return;
+    if (!confirm(`Archive ${ids.length} product(s)?`)) return;
 
     const errorMessages = new Set<string>();
     let failed = 0;
-    for (const id of selectedProductIds) {
+    for (const id of ids) {
       try {
         const res = await fetch(`/api/products?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
         if (!res.ok) {
@@ -326,11 +348,12 @@
   }
 
   async function archiveSelectedGroups() {
-    if (selectedGroupIds.size === 0) return;
-    if (!confirm(`Archive ${selectedGroupIds.size} roast group(s) and all their products?`)) return;
+    const ids = [...onlyVisible(selectedGroupIds, filteredGroups)];
+    if (ids.length === 0) return;
+    if (!confirm(`Archive ${ids.length} roast group(s) and all their products?`)) return;
 
     let failed = 0;
-    for (const id of selectedGroupIds) {
+    for (const id of ids) {
       const res = await fetch(`/api/groups?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
       if (!res.ok) failed++;
     }
@@ -349,6 +372,7 @@
       body: JSON.stringify({ ...product, active: !product.active })
     });
     if (!response.ok) { alert('Could not update archive status. Please try again.'); return; }
+    selectedProductIds = without(selectedProductIds, product.id);
     await loadData();
     onUpdate();
   }
@@ -361,6 +385,7 @@
       body: JSON.stringify({ ...group, active: !group.active })
     });
     if (!response.ok) { alert('Could not update archive status. Please try again.'); return; }
+    selectedGroupIds = without(selectedGroupIds, group.id);
     await loadData();
     onUpdate();
   }
@@ -499,11 +524,13 @@
     selectedAliasIds = next;
   }
   async function bulkAliases(action: 'archive' | 'restore' | 'delete') {
-    if (aliasBusy || !selectedAliasIds.size) return;
-    if (!confirm(`${action === 'archive' ? 'Archive' : action === 'restore' ? 'Restore' : 'Permanently delete'} ${selectedAliasIds.size} alias(es)?`)) return;
+    // The confirmation and the requests use the same rows: selected and on this tab.
+    const ids = [...onlyVisible(selectedAliasIds, filteredAliases)];
+    if (aliasBusy || !ids.length) return;
+    if (!confirm(`${action === 'archive' ? 'Archive' : action === 'restore' ? 'Restore' : 'Permanently delete'} ${ids.length} alias(es)?`)) return;
     aliasBusy = true; aliasError = '';
     const failed = new Set<string>();
-    for (const id of selectedAliasIds) {
+    for (const id of ids) {
       const alias = aliases.find(a => a.id === id);
       if (!alias) continue;
       try {
@@ -572,6 +599,7 @@
       body: JSON.stringify({ ...alias, active: !alias.active })
     }).catch(() => null);
     if (!res?.ok) aliasError = (await res?.json().catch(() => ({})))?.error || 'Could not update the alias. Check your connection and retry.';
+    else selectedAliasIds = without(selectedAliasIds, alias.id);
     await loadData();
     onUpdate();
   }
