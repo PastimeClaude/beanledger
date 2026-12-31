@@ -97,10 +97,12 @@ test('ground bags match their product, unsure grinds are asked once, and the pic
   const sure = page.locator('.group-section[data-group="Sure Thing"] .pick-item');
   await expect(sure).toHaveCount(7);
   await expect(sure.nth(0)).toContainText('Sure Thing - 2lb');
-  await expect(sure.nth(0)).toContainText('Espresso');
-  await expect(sure.filter({ hasText: 'Sure Thing - 12oz' }).first()).toContainText('Whole Bean');
+  await expect(sure.nth(0).locator('.item-grind')).toHaveText('Grind: Espresso');
+  // Whole Bean lines carry no grind label; only ground bags are labelled.
+  expect((await page.locator('.pick-item').allInnerTexts()).join(' ')).not.toContain('Whole Bean');
+  await expect(sure.filter({ hasText: 'Sure Thing - 12oz' }).first().locator('.item-grind')).toHaveCount(0);
   await expect(sure.filter({ hasText: 'Sure Thing - 12oz' }).first()).toContainText('×4');
-  await expect(sure.filter({ hasText: 'House Blend - 12oz' })).toHaveText([/Whole Bean\s*×3/, /Drip\s*×1/]);
+  await expect(sure.filter({ hasText: 'House Blend - 12oz' })).toHaveText([/House Blend - 12oz\s*×3/, /Grind: Drip\s*×1/]);
 });
 
 test('a word marked "not a grind" stops being asked, and a plain format is untouched', async ({ page }) => {
