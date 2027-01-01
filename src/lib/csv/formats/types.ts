@@ -1,4 +1,5 @@
 import type { CsvRow } from '../types';
+import type { QuantityOptions } from '../quantity';
 
 export interface CsvFormat {
   /** Stable identifier used for manual format selection and storage */
@@ -13,7 +14,7 @@ export interface CsvFormat {
    */
   detect(headers: string[], sampleRows?: string[][]): boolean;
   /** Parse the full CSV text into rows */
-  parse(csvText: string): CsvRow[];
+  parse(csvText: string, opts?: QuantityOptions): CsvRow[];
 }
 
 /**

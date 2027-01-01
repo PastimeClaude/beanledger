@@ -1,3 +1,4 @@
+import { quantity as readQuantity, emptyQuantities } from '../quantity';
 import type { CsvRow } from '../types';
 import { type CsvFormat, parseCsv } from './types';
 
@@ -13,7 +14,7 @@ export const shipstationFormat: CsvFormat = {
     return headers.includes('item - name') && headers.includes('item - qty');
   },
 
-  parse(csvText) {
+  parse(csvText, opts) {
     const records = parseCsv(csvText);
     if (records.length < 2) {
       throw new Error('CSV must have at least a header and one data row');
@@ -29,18 +30,20 @@ export const shipstationFormat: CsvFormat = {
     }
 
     const rows: CsvRow[] = [];
-    for (const cols of records.slice(1)) {
+    const empty = emptyQuantities(opts);
+    for (const [index, cols] of records.slice(1).entries()) {
       const productName = cols[nameCol] ?? '';
-      const quantity = parseInt(cols[qtyCol] ?? '', 10);
-      if (!productName || !Number.isFinite(quantity) || quantity <= 0) continue;
-
+      if (!productName) continue;
       // Skip non-product rows (discounts, etc)
       if (productName.includes('DISCOUNT') || productName.includes('Additional')) {
         continue;
       }
 
-      rows.push({ productName, quantity });
+      const raw = cols[qtyCol] ?? '';
+      if (empty.skip(raw, index + 2)) continue;
+      rows.push({ productName, quantity: readQuantity(raw, index + 2) });
     }
+    empty.finish();
 
     return rows;
   }

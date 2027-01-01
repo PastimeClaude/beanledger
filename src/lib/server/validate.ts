@@ -8,6 +8,10 @@ import { json } from '@sveltejs/kit';
 
 export class ValidationError extends Error {
   readonly status: number = 400;
+  /** Extra fields for the JSON response, such as a code the client acts on. */
+  constructor(message?: string, readonly details?: Record<string, unknown>) {
+    super(message);
+  }
 }
 
 /** A finished roast day is read-only until it's reopened. */
@@ -159,7 +163,7 @@ export async function handle(what: string, fn: () => Promise<Response>): Promise
   } catch (err) {
     if (err instanceof BodyTooLarge) return json({ error: 'Request too large' }, { status: 413 });
     if (err instanceof ValidationError) {
-      return json({ error: err.message }, { status: err.status });
+      return json({ ...err.details, error: err.message }, { status: err.status });
     }
     console.error(`${what} failed:`, err);
     return json({ error: `${what} failed` }, { status: 500 });
