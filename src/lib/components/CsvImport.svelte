@@ -32,6 +32,26 @@
   let bundleLines = $state<BundleSnapshot[]>([]);
   let bundleErrors = $state<{record:number;name:string;error:string}[]>([]);
   let skippedBundles = $state<{record:number;name:string}[]>([]);
+  // Rows with a blank or 0 quantity block the import until the operator
+  // chooses to skip them. The offer and the choice are both tied to the CSV
+  // text and format the server checked: editing the text, loading another
+  // file or picking another format withdraws them until a fresh preview.
+  type QuantityInput = { text: string; formatId: string };
+  let emptyOffer = $state<(QuantityInput & { records: number[] }) | null>(null);
+  let skipEmptyFor = $state<(QuantityInput & { records: number[] }) | null>(null);
+  let skippedEmpty = $state<number[]>([]);
+  const sameInput = (input: QuantityInput | null) => !!input && input.text === csvText && input.formatId === selectedFormatId;
+  const emptyRecords = $derived(emptyOffer && sameInput(emptyOffer) ? emptyOffer.records : []);
+  // Exactly the records the operator was shown and agreed to skip.
+  const skipEmptyRecords = $derived(skipEmptyFor && sameInput(skipEmptyFor) ? skipEmptyFor.records : []);
+  function skipEmptyRows() {
+    if (!emptyOffer || !sameInput(emptyOffer)) return;
+    const earlier = skipEmptyFor && sameInput(skipEmptyFor) ? skipEmptyFor.records : [];
+    const records = [...new Set([...earlier, ...emptyOffer.records])].sort((a, b) => a - b);
+    skipEmptyFor = { text: emptyOffer.text, formatId: emptyOffer.formatId, records };
+    emptyOffer = null;
+    void handlePreview();
+  }
   let bundlePreviewToken = $state('');
   let bundleHandling = $state<'expand'|'components'>('expand');
   let hasBundles = $state(false);
@@ -522,21 +542,26 @@
     // A refresh after answering a grind question keeps the table in place.
     if (!keepVisible) preview = null;
 
+    const sent: QuantityInput = { text: csvText, formatId: selectedFormatId };
     try {
       const res = await postImport({
         csvText,
         productionDate,
         confirm: false,
         bundleHandling,
-        formatId: selectedFormatId
+        formatId: selectedFormatId,
+        skipEmptyRecords
       });
       if (!res) return;
       const data = await res.json();
 
+      emptyOffer = null;
       if (!res.ok) {
         error = data.error || 'Preview failed';
+        if (data.code === 'empty_quantities') emptyOffer = { ...sent, records: data.records ?? [] };
         return;
       }
+      skippedEmpty = data.skippedEmpty ?? [];
 
       bundleLines = data.bundleLines ?? [];
       bundleErrors = data.bundleErrors ?? [];
@@ -583,6 +608,7 @@
     loading = true;
     error = '';
 
+    const sent: QuantityInput = { text: csvText, formatId: selectedFormatId };
     try {
       const res = await postImport({
         csvText,
@@ -592,13 +618,15 @@
         bundleHandling,
         bundlePreviewToken,
         manualMatches,
-        formatId: selectedFormatId
+        formatId: selectedFormatId,
+        skipEmptyRecords
       });
       if (!res) return;
       const data = await res.json();
 
       if (!res.ok) {
         error = data.error || 'Import failed';
+        if (data.code === 'empty_quantities') emptyOffer = { ...sent, records: data.records ?? [] };
         return;
       }
 
@@ -677,7 +705,11 @@
     ></textarea>
 
     {#if error}
-      <div class="error">{error}</div>
+      <div class="error">{error}
+        {#if emptyRecords.length}
+          <button type="button" class="skip-empty" onclick={skipEmptyRows} disabled={loading}>Skip {emptyRecords.length === 1 ? 'this row' : `these ${emptyRecords.length} rows`} and preview again</button>
+        {/if}
+      </div>
     {/if}
 
     <button type="button" onclick={() => handlePreview()} disabled={loading || !csvText.trim()}>
@@ -704,6 +736,7 @@
           <p>Update Catalog → Bundles, then preview again.</p>
         </div>
       {/if}
+      {#if skippedEmpty.length}<p role="status">Skipping {skippedEmpty.length} row{skippedEmpty.length === 1 ? '' : 's'} with no quantity: record{skippedEmpty.length === 1 ? '' : 's'} {skippedEmpty.join(', ')}.</p>{/if}
       {#if skippedBundles.length}<p>Ignoring {skippedBundles.length} bundle parent line(s). Only the exported component products will be imported.</p>{/if}
       {#if bundleLines.length}
         <details class="cleanup-summary" open>

@@ -1,3 +1,4 @@
+import { combinedQuantity, EmptyQuantityError } from '$lib/csv/quantity';
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { createHash } from 'node:crypto';
@@ -29,11 +30,22 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     const formatId = optionalId(body, 'formatId');
     const manualMatches = body.manualMatches && typeof body.manualMatches === 'object' && !Array.isArray(body.manualMatches)
       ? body.manualMatches as Record<string, unknown> : {};
+    // Rows with a blank or 0 quantity block the import unless the operator
+    // approved skipping those exact records. The client sends the same
+    // records on confirmation. Any other empty row still blocks.
+    const skippedEmpty: number[] = [];
+    const skipRecords = Array.isArray(body.skipEmptyRecords)
+      ? body.skipEmptyRecords.filter((n: unknown): n is number => Number.isInteger(n))
+      : [];
+    const quantityOptions = { skipRecords, skipped: skippedEmpty };
+    const emptyError = (err: EmptyQuantityError) =>
+      new ValidationError(err.message, { code: 'empty_quantities', records: err.records });
 
     return withTransaction(async client => {
       // Saves lock the parent bundle; hold a shared lock through expansion and insertion.
       await client.query('SELECT id FROM bundles WHERE tenant_id=$1 ORDER BY id FOR SHARE', [tenantId]);
       const bundles = await loadBundles(tenantId, client);
+      const bundleNames = new Set(bundles.map(b=>bundleNameKey(bundleLineName(b))));
       let csvRows: CsvRow[];
       let sourceRecords: NameChange[];
       let nameChanges: NameChange[] = [];
@@ -46,16 +58,21 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         aggregate = config.aggregate === true;
         grindConfig = config.grind && (config.grind.fromName || config.grind.column) ? config.grind : undefined;
         try {
-          const parsed = parseWithConfigDetails(csvText, {...config, aggregate:false}, true);
+          const parsed = parseWithConfigDetails(csvText, {...config, aggregate:false}, true, name => bundleNames.has(bundleNameKey(name)), quantityOptions);
           csvRows = parsed.rows;
           sourceRecords = parsed.names;
           nameChanges = parsed.names.filter(r => r.original !== r.cleaned);
         } catch (err) {
+          if (err instanceof EmptyQuantityError) throw emptyError(err);
           if (err instanceof Error) throw new ValidationError(err.message);
           throw err;
         }
       } else {
-        csvRows = parseOrderCsv(csvText);
+        try { csvRows = parseOrderCsv(csvText, undefined, quantityOptions); }
+        catch (err) {
+          if (err instanceof EmptyQuantityError) throw emptyError(err);
+          throw new ValidationError(err instanceof Error ? err.message : 'Invalid CSV');
+        }
         sourceRecords = csvRows.map((r,i)=>({record:i+2,original:r.productName,cleaned:r.productName,quantity:r.quantity}));
       }
       const products = (await client.query<Product>(`SELECT p.* FROM products p JOIN roast_groups g ON g.id=p.group_id AND g.tenant_id=p.tenant_id
@@ -64,7 +81,6 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       const bundleLines: BundleSnapshot[] = [];
       const skippedBundles: {record:number;name:string}[] = [];
       const bundleErrors: {record:number; name:string; error:string}[] = [];
-      const bundleNames = new Set(bundles.map(b=>bundleNameKey(bundleLineName(b))));
       for (const row of sourceRecords) {
         const bundle = bundles.find(b=>bundleNameKey(bundleLineName(b))===bundleNameKey(row.cleaned));
         if (!bundle) continue;
@@ -113,7 +129,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
           const k = `${row.productName}\u0000${row.grind ?? ''}`;
           const seen = tally.get(k);
           if (!seen) { tally.set(k, { ...row }); continue; }
-          seen.quantity += row.quantity;
+          try { seen.quantity = combinedQuantity(seen.quantity, row.quantity, row.record!); }
+          catch (err) { throw new ValidationError((err as Error).message); }
           seen.grindConflict ??= row.grindConflict;
           if (!seen.grindQuestion || row.grindNamePending) seen.grindQuestion = row.grindQuestion;
           seen.grindNamePending ||= row.grindNamePending;
@@ -141,7 +158,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       const bundlePreviewToken = createHash('sha256').update(JSON.stringify({
         tenantId, csvText, productionDate, formatId, bundleHandling, bundleLines, skippedBundles, productLines
       })).digest('hex');
-      const response = {matches,unmatched,total:matches.length,nameChanges,bundleLines,bundleErrors,bundlePreviewToken,skippedBundles,
+      const response = {matches,unmatched,total:matches.length,nameChanges,bundleLines,bundleErrors,bundlePreviewToken,skippedBundles,skippedEmpty,
         grindQuestions:[...grindQuestions.values()]};
       if (body.confirm !== true) return json(response);
       await assertDayOpen(client, tenantId, productionDate);

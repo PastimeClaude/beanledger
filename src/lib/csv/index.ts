@@ -1,6 +1,7 @@
 import type { Product, ImportAlias } from '../types';
 import type { CsvRow, MatchResult } from './types';
 import { detectFormat, getFormat, formats } from './formats/registry';
+import type { QuantityOptions } from './quantity';
 
 export type { CsvRow, MatchResult } from './types';
 export type { CsvFormat } from './formats/types';
@@ -10,13 +11,13 @@ export { formats, getFormat, detectFormat } from './formats/registry';
  * Parse CSV text into rows. If `formatId` is provided, uses that format
  * explicitly; otherwise auto-detects.
  */
-export function parseOrderCsv(csvText: string, formatId?: string): CsvRow[] {
+export function parseOrderCsv(csvText: string, formatId?: string, opts?: QuantityOptions): CsvRow[] {
   if (formatId) {
     const format = getFormat(formatId);
     if (!format) {
       throw new Error(`Unknown CSV format: ${formatId}`);
     }
-    return format.parse(csvText);
+    return format.parse(csvText, opts);
   }
 
   const format = detectFormat(csvText);
@@ -25,7 +26,7 @@ export function parseOrderCsv(csvText: string, formatId?: string): CsvRow[] {
       'Could not detect CSV format. Please select a format manually.'
     );
   }
-  return format.parse(csvText);
+  return format.parse(csvText, opts);
 }
 
 /**

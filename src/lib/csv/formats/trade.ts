@@ -1,3 +1,4 @@
+import { quantity as readQuantity, combinedQuantity, emptyQuantities } from '../quantity';
 import type { CsvRow } from '../types';
 import { type CsvFormat, parseCsv, formatBatchSize } from './types';
 
@@ -18,7 +19,7 @@ export const tradeFormat: CsvFormat = {
     );
   },
 
-  parse(csvText) {
+  parse(csvText, opts) {
     const records = parseCsv(csvText);
     if (records.length < 2) {
       throw new Error('CSV must have at least a header and one data row');
@@ -30,19 +31,20 @@ export const tradeFormat: CsvFormat = {
     const quantityCol = headers.indexOf('quantity');
 
     const tally = new Map<string, number>();
+    const empty = emptyQuantities(opts);
 
-    for (const cols of records.slice(1)) {
-      if (cols.length < Math.max(internalIdCol, sizeCol, quantityCol) + 1) continue;
-
+    for (const [index, cols] of records.slice(1).entries()) {
       const internalId = cols[internalIdCol];
       const size = cols[sizeCol];
-      const qty = parseInt(cols[quantityCol], 10);
-
-      if (!internalId || !size || isNaN(qty)) continue;
+      if (!internalId || !size) continue;
+      const raw = cols[quantityCol] ?? '';
+      if (empty.skip(raw, index + 2)) continue;
+      const qty = readQuantity(raw, index + 2);
 
       const sku = `TRADE ${internalId} - ${formatBatchSize(size)}`;
-      tally.set(sku, (tally.get(sku) || 0) + qty);
+      tally.set(sku, combinedQuantity(tally.get(sku) ?? 0, qty, index + 2));
     }
+    empty.finish();
 
     return Array.from(tally.entries()).map(([productName, quantity]) => ({
       productName,

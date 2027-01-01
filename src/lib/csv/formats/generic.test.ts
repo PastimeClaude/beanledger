@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseWithConfig } from './generic';
+import { parseWithConfig, parseWithConfigDetails } from './generic';
 
 const shipstationCsv = `"Item - Name","Item - Qty"
 "Ethiopia Natural - 10oz","4"
@@ -25,9 +25,9 @@ describe('parseWithConfig', () => {
       });
 
       expect(rows).toEqual([
-        { productName: 'Ethiopia Natural - 10oz', quantity: 4 },
-        { productName: 'Guatemala Honey - 5lb', quantity: 2 },
-        { productName: 'Sure Thing - 12oz', quantity: 7 }
+        { productName: 'Ethiopia Natural - 10oz', quantity: 4, record: 2 },
+        { productName: 'Guatemala Honey - 5lb', quantity: 2, record: 3 },
+        { productName: 'Sure Thing - 12oz', quantity: 7, record: 4 }
       ]);
     });
 
@@ -55,34 +55,9 @@ Product B,5
       expect(rows).toHaveLength(2);
     });
 
-    it('skips rows with zero or negative quantity', () => {
-      const csv = `name,qty
-Product A,3
-Product B,0
-Product C,-1
-Product D,2`;
-      const rows = parseWithConfig(csv, {
-        productNameColumn: 'name',
-        quantityColumn: 'qty'
-      });
-
-      expect(rows).toEqual([
-        { productName: 'Product A', quantity: 3 },
-        { productName: 'Product D', quantity: 2 }
-      ]);
-    });
-
-    it('skips rows with non-numeric quantity', () => {
-      const csv = `name,qty
-Product A,3
-Product B,abc
-Product C,2`;
-      const rows = parseWithConfig(csv, {
-        productNameColumn: 'name',
-        quantityColumn: 'qty'
-      });
-
-      expect(rows).toHaveLength(2);
+    it.each(['', '0', '-1', '1.5', '2x', '1e2', '100001'])('rejects invalid quantity %s before aggregation', raw => {
+      const config = { productNameColumn:'name', quantityColumn:'qty', aggregate:true };
+      expect(() => parseWithConfig(`name,qty\nA,1\nA,${raw}`,config)).toThrow('CSV record 3 has quantity "'+raw+'"');
     });
   });
 
@@ -94,8 +69,8 @@ Product C,2`;
       });
 
       expect(rows).toEqual([
-        { productName: 'Ethiopia Natural - 10oz Bag', quantity: 4 },
-        { productName: 'Guatemala Honey - 5lb Bag', quantity: 2 }
+        { productName: 'Ethiopia Natural - 10oz Bag', quantity: 4, record: 2 },
+        { productName: 'Guatemala Honey - 5lb Bag', quantity: 2, record: 3 }
       ]);
     });
 
@@ -209,10 +184,10 @@ Coffee A,5`;
       })).toThrow('not found');
     });
 
-    it('returns empty array when all rows are invalid', () => {
+    it('returns empty array when no rows have product names', () => {
       const csv = `name,qty
 ,3
-Product A,abc
+,abc
 ,`;
       const rows = parseWithConfig(csv, {
         productNameColumn: 'name',
@@ -220,6 +195,31 @@ Product A,abc
       });
 
       expect(rows).toEqual([]);
+    });
+  });
+
+  describe('rows with no quantity', () => {
+    const config = { productNameColumn: 'name', quantityColumn: 'qty' };
+    it('block the import and name every record', () => {
+      expect(() => parseWithConfig('name,qty\nA,1\nB,0\nC,\nD,2', config)).toThrow('CSV records 3 and 4 have no quantity');
+    });
+    it('are left out, and noted, when the operator chose to skip them', () => {
+      const skipped: number[] = [];
+      const parsed = parseWithConfigDetails('name,qty\nA,1\nB,0\nC,\nD,2', config, false, () => false, { skipRecords: [3, 4], skipped });
+      expect(parsed.rows.map(r => r.productName)).toEqual(['A', 'D']);
+      expect(skipped).toEqual([3, 4]);
+    });
+    it('still block an empty record the operator did not approve', () => {
+      expect(() => parseWithConfigDetails('name,qty\nA,1\nB,0\nC,\nD,2', config, false, () => false, { skipRecords: [3] })).toThrow('CSV record 4 has quantity ""');
+    });
+    it('never skip a bundle row, approved or not: bundles report their own issue', () => {
+      const skipped: number[] = [];
+      const parsed = parseWithConfigDetails('name,qty\nA,1\nB,0\nSub,0', config, true, name => name === 'Sub', { skipRecords: [3, 4], skipped });
+      expect(skipped).toEqual([3]);
+      expect(parsed.names.map(n => [n.record, n.cleaned])).toEqual([[2, 'A'], [4, 'Sub']]);
+    });
+    it('still reject malformed quantities when skipping', () => {
+      expect(() => parseWithConfigDetails('name,qty\nA,0\nB,1.5', config, false, () => false, { skipRecords: [2] })).toThrow('record 3 has quantity "1.5"');
     });
   });
 });
