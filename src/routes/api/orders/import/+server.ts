@@ -31,9 +31,13 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     const manualMatches = body.manualMatches && typeof body.manualMatches === 'object' && !Array.isArray(body.manualMatches)
       ? body.manualMatches as Record<string, unknown> : {};
     // Rows with a blank or 0 quantity block the import unless the operator
-    // chose to skip them. The client sends the same choice on confirmation.
+    // approved skipping those exact records. The client sends the same
+    // records on confirmation. Any other empty row still blocks.
     const skippedEmpty: number[] = [];
-    const quantityOptions = { skipEmpty: body.skipEmptyQuantities === true, skipped: skippedEmpty };
+    const skipRecords = Array.isArray(body.skipEmptyRecords)
+      ? body.skipEmptyRecords.filter((n: unknown): n is number => Number.isInteger(n))
+      : [];
+    const quantityOptions = { skipRecords, skipped: skippedEmpty };
     const emptyError = (err: EmptyQuantityError) =>
       new ValidationError(err.message, { code: 'empty_quantities', records: err.records });
 

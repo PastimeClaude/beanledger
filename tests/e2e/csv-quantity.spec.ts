@@ -35,8 +35,8 @@ test('rows with no quantity block the import until the operator chooses to skip 
   const house = await (await api.post('/api/products', { data: { name: 'House 12oz', lbs: 0.75, group_id: group.id } })).json();
   // A recognized non-order row (DISCOUNT) is still skipped without asking.
   const csvText = 'Item - Name,Item - Qty\nHouse 12oz,2\nKenya 12oz,0\nDecaf 12oz,\nDISCOUNT,';
-  const send = (confirm: boolean, skipEmptyQuantities?: boolean) =>
-    api.post('/api/orders/import', { data: { csvText, productionDate, confirm, skipEmptyQuantities } });
+  const send = (confirm: boolean, skipEmptyRecords?: number[]) =>
+    api.post('/api/orders/import', { data: { csvText, productionDate, confirm, skipEmptyRecords } });
 
   for (const confirm of [false, true]) {
     const blocked = await send(confirm);
@@ -45,10 +45,15 @@ test('rows with no quantity block the import until the operator chooses to skip 
   }
   expect(await (await api.get('/api/orders?date=' + productionDate)).json()).toEqual([]);
 
-  const preview = await send(false, true);
+  // Approving only one record still blocks on the other.
+  const partial = await send(false, [3]);
+  expect(partial.status()).toBe(400);
+  expect(await partial.json()).toMatchObject({ code: 'empty_quantities', records: [4] });
+
+  const preview = await send(false, [3, 4]);
   expect(preview.status()).toBe(200);
   expect((await preview.json()).skippedEmpty).toEqual([3, 4]);
-  expect((await send(true, true)).status()).toBe(200);
+  expect((await send(true, [3, 4])).status()).toBe(200);
   const orders = await (await api.get('/api/orders?date=' + productionDate)).json();
   expect(orders.map((o: { product_id: string; qty: number }) => [o.product_id, o.qty])).toEqual([[house.id, 2]]);
 
@@ -100,18 +105,18 @@ test('an offer to skip rows is withdrawn when the text or format changes, and co
   const skipTwo = csv.getByRole('button', { name: 'Skip these 2 rows and preview again' });
   await expect(skipTwo).toBeVisible();
   // Nothing was ever sent with permission to skip.
-  expect(sent.every(b => (b as { skipEmptyQuantities?: boolean }).skipEmptyQuantities !== true)).toBe(true);
+  expect(sent.every(b => !(b as { skipEmptyRecords?: number[] }).skipEmptyRecords?.length)).toBe(true);
 
   await skipTwo.click();
   await expect(page.getByRole('status').filter({ hasText: 'Skipping 2 rows with no quantity: records 3, 4.' })).toBeVisible();
-  expect((sent.at(-1) as { skipEmptyQuantities?: boolean; csvText: string })).toMatchObject({ skipEmptyQuantities: true, csvText: first + '\nDecaf,0' });
+  expect((sent.at(-1) as { skipEmptyRecords?: number[]; csvText: string })).toMatchObject({ skipEmptyRecords: [3, 4], csvText: first + '\nDecaf,0' });
 
   // Replacing the text, even with a file, withdraws the permission too.
   await csv.locator('input[type=file]').setInputFiles({ name: 'next.csv', mimeType: 'text/csv', buffer: Buffer.from(first) });
   await expect(textarea).toHaveValue(first);
   await preview.click();
   await expect(csv.locator('.error')).toContainText('CSV record 3 has quantity "0"');
-  expect((sent.at(-1) as { skipEmptyQuantities?: boolean }).skipEmptyQuantities).toBe(false);
+  expect((sent.at(-1) as { skipEmptyRecords?: number[] }).skipEmptyRecords).toEqual([]);
 });
 
 test('changing the format withdraws an offer to skip rows', async ({ page }) => {
@@ -130,4 +135,57 @@ test('changing the format withdraws an offer to skip rows', async ({ page }) => 
   await expect(skip).toBeVisible();
   await csv.locator('#format-select').selectOption(beta.id);
   await expect(skip).toHaveCount(0);
+});
+
+test('skipping empty rows leaves a zero-quantity bundle line to the bundle check', async ({ page }) => {
+  const api = page.request;
+  await api.post('/api/auth/login', { data: TEST_USER });
+  const products = [];
+  for (const name of ['Kenya', 'Peru']) {
+    const group = await (await api.post('/api/groups', { data: { label: name, batch_type: 'standard', type: 'single_origin', roast_loss_pct: 15 } })).json();
+    products.push(await (await api.post('/api/products', { data: { name: `${name} 100g`, group_id: group.id, lbs: 100 / 453.59237, packaging_mode: 'untracked' } })).json());
+  }
+  const calendar = await (await api.get('/api/bundles')).json();
+  const sub = await (await api.post('/api/bundles', { data: { name: 'Origin subscription', contents_mode: 'rotating', quantity_mode: 'bags' } })).json();
+  expect((await api.put('/api/bundles', { data: { id: sub.id, cycle_start: calendar.current, base_revision_id: null, components: products.map(p => ({ product_id: p.id, quantity: 1 })) } })).ok()).toBe(true);
+  const format = await (await api.post('/api/csv-formats', { data: { name: 'Mixed', config: { productNameColumn: 'Name', quantityColumn: 'Qty' } } })).json();
+  const productionDate = calendar.current;
+  const csvText = 'Name,Qty\nKenya 100g,1\nPeru 100g,0\nOrigin subscription,0';
+  const send = (confirm: boolean, skipEmptyRecords?: number[], bundlePreviewToken?: string) =>
+    api.post('/api/orders/import', { data: { csvText, productionDate, formatId: format.id, confirm, skipEmptyRecords, bundlePreviewToken } });
+
+  // The offer names only the plain row. The bundle line is reported by the bundle check.
+  const first = await send(false);
+  expect(first.status()).toBe(400);
+  expect(await first.json()).toMatchObject({ code: 'empty_quantities', records: [3] });
+
+  // Accepting it skips record 3 and nothing else, in preview and confirmation.
+  const preview = await send(false, [3]);
+  const body = await preview.json();
+  expect(preview.status(), JSON.stringify(body)).toBe(200);
+  expect(body.skippedEmpty).toEqual([3]);
+  expect(body.bundleErrors).toEqual([expect.objectContaining({ record: 4, name: 'Origin subscription' })]);
+  // Confirmation refuses while the bundle line is unresolved, and writes nothing.
+  const refused = await send(true, [3], body.bundlePreviewToken);
+  expect(refused.status()).toBe(400);
+  expect((await refused.json()).error).toContain('Resolve every bundle issue');
+  expect(await (await api.get('/api/orders?date=' + productionDate)).json()).toEqual([]);
+
+  // Even approving record 4 by hand never skips a bundle line.
+  const forced = await (await send(false, [3, 4])).json();
+  expect(forced.skippedEmpty).toEqual([3]);
+  expect(forced.bundleErrors).toEqual([expect.objectContaining({ record: 4 })]);
+
+  // With the bundle line fixed, preview and confirmation skip record 3 only and import the rest.
+  const fixedText = 'Name,Qty\nKenya 100g,1\nPeru 100g,0\nOrigin subscription,2';
+  const sendFixed = (confirm: boolean, bundlePreviewToken?: string) =>
+    api.post('/api/orders/import', { data: { csvText: fixedText, productionDate, formatId: format.id, confirm, skipEmptyRecords: [3], bundlePreviewToken } });
+  const ok = await (await sendFixed(false)).json();
+  expect(ok).toMatchObject({ skippedEmpty: [3], bundleErrors: [] });
+  const done = await sendFixed(true, ok.bundlePreviewToken);
+  expect(done.status(), await done.text()).toBe(200);
+  expect((await done.json()).skippedEmpty).toEqual([3]);
+  const orders = await (await api.get('/api/orders?date=' + productionDate)).json();
+  expect(orders.some((o: { bundle_snapshot?: unknown }) => o.bundle_snapshot)).toBe(true);
+  expect(orders.find((o: { product_id: string; bundle_snapshot?: unknown }) => o.product_id === products[0].id && !o.bundle_snapshot)).toMatchObject({ qty: 1 });
 });

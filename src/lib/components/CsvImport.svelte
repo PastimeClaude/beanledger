@@ -38,14 +38,17 @@
   // file or picking another format withdraws them until a fresh preview.
   type QuantityInput = { text: string; formatId: string };
   let emptyOffer = $state<(QuantityInput & { records: number[] }) | null>(null);
-  let skipEmptyFor = $state<QuantityInput | null>(null);
+  let skipEmptyFor = $state<(QuantityInput & { records: number[] }) | null>(null);
   let skippedEmpty = $state<number[]>([]);
   const sameInput = (input: QuantityInput | null) => !!input && input.text === csvText && input.formatId === selectedFormatId;
   const emptyRecords = $derived(emptyOffer && sameInput(emptyOffer) ? emptyOffer.records : []);
-  const skipEmptyQuantities = $derived(sameInput(skipEmptyFor));
+  // Exactly the records the operator was shown and agreed to skip.
+  const skipEmptyRecords = $derived(skipEmptyFor && sameInput(skipEmptyFor) ? skipEmptyFor.records : []);
   function skipEmptyRows() {
     if (!emptyOffer || !sameInput(emptyOffer)) return;
-    skipEmptyFor = { text: emptyOffer.text, formatId: emptyOffer.formatId };
+    const earlier = skipEmptyFor && sameInput(skipEmptyFor) ? skipEmptyFor.records : [];
+    const records = [...new Set([...earlier, ...emptyOffer.records])].sort((a, b) => a - b);
+    skipEmptyFor = { text: emptyOffer.text, formatId: emptyOffer.formatId, records };
     emptyOffer = null;
     void handlePreview();
   }
@@ -547,7 +550,7 @@
         confirm: false,
         bundleHandling,
         formatId: selectedFormatId,
-        skipEmptyQuantities
+        skipEmptyRecords
       });
       if (!res) return;
       const data = await res.json();
@@ -616,7 +619,7 @@
         bundlePreviewToken,
         manualMatches,
         formatId: selectedFormatId,
-        skipEmptyQuantities
+        skipEmptyRecords
       });
       if (!res) return;
       const data = await res.json();

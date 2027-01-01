@@ -15,8 +15,12 @@ export function combinedQuantity(previous: number, added: number, record: number
   return previous + added;
 }
 
-/** Whether rows with no quantity (blank or 0) are skipped, and where to note them. */
-export type QuantityOptions = { skipEmpty?: boolean; skipped?: number[] };
+/**
+ * Which rows with no quantity (blank or 0) the operator agreed to skip, by
+ * record number, and where to note the ones skipped. Any other such row
+ * still blocks the import.
+ */
+export type QuantityOptions = { skipRecords?: readonly number[]; skipped?: number[] };
 
 export const isEmptyQuantity = (raw: string) => raw === '' || /^0+$/.test(raw);
 
@@ -34,14 +38,15 @@ export class EmptyQuantityError extends Error {
 /**
  * Tracks blank and 0 quantities through a parse. skip() is true for such a
  * row, so the caller leaves it out. finish() then throws for every one of
- * them unless the operator chose to skip them.
+ * them the operator didn't approve, by record number.
  */
 export function emptyQuantities(opts?: QuantityOptions) {
   const found: { record: number; raw: string }[] = [];
+  const approved = new Set(opts?.skipRecords ?? []);
   return {
     skip(raw: string, record: number) {
       if (!isEmptyQuantity(raw)) return false;
-      if (opts?.skipEmpty) opts.skipped?.push(record);
+      if (approved.has(record)) opts?.skipped?.push(record);
       else found.push({ record, raw });
       return true;
     },

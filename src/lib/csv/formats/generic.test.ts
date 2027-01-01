@@ -205,12 +205,21 @@ Coffee A,5`;
     });
     it('are left out, and noted, when the operator chose to skip them', () => {
       const skipped: number[] = [];
-      const parsed = parseWithConfigDetails('name,qty\nA,1\nB,0\nC,\nD,2', config, false, () => false, { skipEmpty: true, skipped });
+      const parsed = parseWithConfigDetails('name,qty\nA,1\nB,0\nC,\nD,2', config, false, () => false, { skipRecords: [3, 4], skipped });
       expect(parsed.rows.map(r => r.productName)).toEqual(['A', 'D']);
       expect(skipped).toEqual([3, 4]);
     });
+    it('still block an empty record the operator did not approve', () => {
+      expect(() => parseWithConfigDetails('name,qty\nA,1\nB,0\nC,\nD,2', config, false, () => false, { skipRecords: [3] })).toThrow('CSV record 4 has quantity ""');
+    });
+    it('never skip a bundle row, approved or not: bundles report their own issue', () => {
+      const skipped: number[] = [];
+      const parsed = parseWithConfigDetails('name,qty\nA,1\nB,0\nSub,0', config, true, name => name === 'Sub', { skipRecords: [3, 4], skipped });
+      expect(skipped).toEqual([3]);
+      expect(parsed.names.map(n => [n.record, n.cleaned])).toEqual([[2, 'A'], [4, 'Sub']]);
+    });
     it('still reject malformed quantities when skipping', () => {
-      expect(() => parseWithConfigDetails('name,qty\nA,0\nB,1.5', config, false, () => false, { skipEmpty: true })).toThrow('record 3 has quantity "1.5"');
+      expect(() => parseWithConfigDetails('name,qty\nA,0\nB,1.5', config, false, () => false, { skipRecords: [2] })).toThrow('record 3 has quantity "1.5"');
     });
   });
 });

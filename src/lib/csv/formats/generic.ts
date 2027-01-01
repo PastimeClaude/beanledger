@@ -140,8 +140,9 @@ export function parseWithConfigDetails(
     const productName = cleanName(original);
     const grindText = grindCol === undefined ? undefined : (cols[grindCol] ?? '');
     // A blank or 0 on a named row blocks the import unless the operator
-    // chose to skip those rows. Bundle rows keep their own diagnostics.
-    const bundleRow = preserveSourceQuantities && isBundle(productName) && !opts?.skipEmpty;
+    // approved skipping that record. Bundle rows always keep their own
+    // diagnostics, whatever was approved, so a skip never reaches them.
+    const bundleRow = preserveSourceQuantities && isBundle(productName);
     if (!bundleRow && empty.skip(raw, index + 2)) continue;
     // Bundle expansion reports its own per-record errors. Never truncate
     // malformed input or turn a blank into a valid count.
