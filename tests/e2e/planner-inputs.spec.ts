@@ -127,3 +127,53 @@ test('Finish waits for the first shelf read, and the totals take the bags on han
   await expect(finish).toBeEnabled();
   await expect(page.getByRole('status').filter({ hasText: 'Reading the shelf bags' })).toHaveCount(0);
 });
+
+test('a shelf body that arrives after a newer refresh is dropped', async ({ page }) => {
+  // Shelf replies queued here get headers at once, and a held one keeps its
+  // body back until the test releases it. Playwright's route.fulfill can't
+  // split headers from the body, so this stands in for fetch in the page.
+  await page.addInitScript(() => {
+    const w = window as unknown as { __shelfQueue: { items: unknown[]; held: boolean }[]; __releaseShelf?: () => void; __heldShelf?: boolean };
+    w.__shelfQueue = [];
+    const original = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const next = url.includes('/api/shelf') ? w.__shelfQueue.shift() : undefined;
+      if (!next) return original(input, init);
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => (release = resolve));
+      if (next.held) { w.__releaseShelf = release; w.__heldShelf = true; } else release();
+      const body = new TextEncoder().encode(JSON.stringify(next.items));
+      const stream = new ReadableStream({ async start(c) { await gate; c.enqueue(body); c.close(); } });
+      return new Response(stream, { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+  });
+  const refresh = await refreshablePlan(page, '2026-11-25');
+  const product = (await (await page.request.get('/api/products')).json()).find((p: { name: string }) => p.name === 'Refresh lb');
+  const finish = page.locator('.finish-button');
+  const row = page.locator('.ledger tbody tr', { hasText: 'Refresh' }).first();
+  await expect(finish).toBeEnabled();
+  await expect(row).not.toContainText('from shelf');
+
+  // 1. The first refresh gets headers for two 1 lb bags, but its body is held.
+  await page.evaluate(id => {
+    (window as unknown as { __shelfQueue: unknown[] }).__shelfQueue.push(
+      { items: [{ product_id: id, grind: null, qty: 2 }], held: true },
+      { items: [], held: false });
+  }, product.id);
+  await refresh();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __heldShelf?: boolean }).__heldShelf)).toBe(true);
+  await expect(finish).toBeDisabled();
+
+  // 2. A second refresh reads an empty shelf and settles.
+  await refresh();
+  await expect(finish).toBeEnabled();
+  await expect(row).not.toContainText('from shelf');
+
+  // 3. The first body lands late. The newer empty shelf stands.
+  await page.evaluate(() => (window as unknown as { __releaseShelf: () => void }).__releaseShelf());
+  await page.waitForTimeout(300);
+  await expect(row).not.toContainText('from shelf');
+  await expect(finish).toBeEnabled();
+  await expect(page.getByRole('status').filter({ hasText: 'Reading the shelf bags' })).toHaveCount(0);
+});

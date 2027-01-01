@@ -38,14 +38,10 @@
   // True until the latest shelf read has come back and been parsed. Until
   // then the plan doesn't know which bags are on hand, so Finish waits.
   let shelfPending = $state(true);
-  async function readShelf(res: Response | null) {
+  /** Parse a shelf response. Writes nothing, so a stale read can be dropped after parsing. */
+  async function parseShelf(res: Response | null): Promise<ShelfItem[] | null> {
     const data = res?.ok ? await res.json().catch(() => null) : null;
-    if (!Array.isArray(data)) {
-      shelfError = 'Could not read the shelf bags for this day, so roast numbers may be too high. Retry before finishing the day.';
-      return;
-    }
-    shelf = shelfMap(data as ShelfItem[]);
-    shelfError = '';
+    return Array.isArray(data) ? (data as ShelfItem[]) : null;
   }
   async function retryShelf() {
     shelfLoading = true;
@@ -146,10 +142,17 @@
     const version = ++shelfVersion;
     shelfPending = true;
     const res = await fetch(`/api/shelf?date=${productionDate}`).catch(() => null);
+    const data = await parseShelf(res);
+    // Only the latest read, once its body is parsed, may touch the shelf,
+    // its error or the pending flag. An older body that arrives late is dropped.
     if (version !== shelfVersion) return;
-    await readShelf(res);
-    // Only the latest read, once parsed, settles it.
-    if (version === shelfVersion) shelfPending = false;
+    if (data) {
+      shelf = shelfMap(data);
+      shelfError = '';
+    } else {
+      shelfError = 'Could not read the shelf bags for this day, so roast numbers may be too high. Retry before finishing the day.';
+    }
+    shelfPending = false;
   }
 
   /** Finish needs the latest plan inputs and the latest shelf, both read successfully. */
