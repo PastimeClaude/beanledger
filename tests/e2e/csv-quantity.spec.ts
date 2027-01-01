@@ -140,7 +140,7 @@ test('changing the format withdraws an offer to skip rows', async ({ page }) => 
 test('skipping empty rows leaves a zero-quantity bundle line to the bundle check', async ({ page }) => {
   const api = page.request;
   await api.post('/api/auth/login', { data: TEST_USER });
-  const products = [];
+  const products: { id: string }[] = [];
   for (const name of ['Kenya', 'Peru']) {
     const group = await (await api.post('/api/groups', { data: { label: name, batch_type: 'standard', type: 'single_origin', roast_loss_pct: 15 } })).json();
     products.push(await (await api.post('/api/products', { data: { name: `${name} 100g`, group_id: group.id, lbs: 100 / 453.59237, packaging_mode: 'untracked' } })).json());
