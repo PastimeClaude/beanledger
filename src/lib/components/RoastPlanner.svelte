@@ -169,9 +169,6 @@
     shelfPending = false;
   }
 
-  /** Finish needs the latest plan inputs and the latest shelf, both read successfully. */
-  const finishBlocked = $derived(unavailable || shelfPending || !!shelfError);
-
   async function loadProductionDayStatus() {
     try {
       const res = await fetch('/api/production-days');
@@ -419,30 +416,90 @@
     }
   }
 
+  // unknown: the save may or may not have landed (no response, or a server
+  // error), so the saved amount has to be read back before it's trusted.
+  type CarryEdit = { value: number; error: string; unknown?: boolean; checking?: boolean };
+  let edits = $state<Record<string, CarryEdit>>({});
+  const hasEdits = $derived(Object.keys(edits).length > 0);
+  /** Finish needs the latest plan inputs and shelf, both read successfully, and no unsaved carryover. */
+  const finishBlocked = $derived(unavailable || shelfPending || !!shelfError || hasEdits);
   let leftoverError = $state('');
+
   /**
-   * Save a carryover edit. If the server refuses it (the day was finished
-   * somewhere else, or the connection dropped), put the saved value back and
-   * say why. A 409 means the day is finished, so reload it locked.
+   * Save a carryover edit. Until it saves it stays out of the totals and
+   * Finish waits. A failed save offers Retry or Discard. A 409 means another
+   * session finished the day, so a retry could never work: drop the edit,
+   * show the saved value and the reason, and reload the day locked.
    */
   async function updateLeftover(groupId: string, value: number, componentId?: string) {
     const key = leftoverKey(groupId, componentId);
-    const before = leftovers[key];
-    leftovers[key] = value;
+    // Serialize writes to this input. Other coffees can still save independently.
+    if (edits[key] && !edits[key].error) return;
+    edits[key] = { value, error: '' };
+    // A refresh that began before this edit keeps whatever this save decides.
     editedAt['leftover:' + key] = ++editSeq;
     leftoverError = '';
-    const res = await fetch('/api/leftovers', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ group_id: groupId, component_id: componentId, lbs: value, date: productionDate })
-    }).catch(() => null);
-    if (res?.ok) return;
+    let res: Response | null;
+    try {
+      res = await fetch('/api/leftovers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ group_id: groupId, component_id: componentId, lbs: value, date: productionDate })
+      });
+    } catch {
+      res = null;
+    }
+    if (res?.ok) {
+      leftovers[key] = value;
+      delete edits[key];
+      return;
+    }
     const data = res ? await res.json().catch(() => ({})) : {};
-    if (before === undefined) delete leftovers[key]; else leftovers[key] = before;
-    leftoverError = data.error || 'The carryover was not saved. Check your connection and try again.';
     if (res?.status === 409) {
+      delete edits[key];
+      leftoverError = data.error || 'This roast day is finished. Reopen it to change the carryover.';
       await loadProductionDayStatus();
       await loadData();
+      return;
+    }
+    const unknown = !res || res.status >= 500;
+    edits[key] = {
+      value,
+      unknown,
+      error: !res ? 'Could not verify this save. Check your connection.' : (data.error || 'Could not save carryover.')
+    };
+  }
+
+  /**
+   * Give up on a failed edit and go back to the saved amount. When the save's
+   * outcome is unknown the server may already hold the new amount, so read
+   * it back first: Finish stays held until that read succeeds.
+   */
+  async function discardEdit(key: string) {
+    const edit = edits[key];
+    if (!edit) return;
+    if (!edit.unknown) {
+      delete edits[key];
+      return;
+    }
+    edits[key] = { ...edit, checking: true, error: '' };
+    // Read back the stored (proxied) value so the identity checks below hold.
+    const checking = edits[key];
+    try {
+      const res = await fetch(`/api/leftovers?date=${productionDate}`);
+      const rows = res.ok ? await res.json() : null;
+      if (!Array.isArray(rows)) throw new Error();
+      // A newer edit to this field owns it now.
+      if (edits[key] !== checking) return;
+      // Only this field is reconciled. Other fields may have saved since
+      // this read started, so the older response must not touch them.
+      const row = rows.find((l: { group_id: string; component_id?: string | null }) => leftoverKey(l.group_id, l.component_id ?? undefined) === key);
+      leftovers[key] = Number(row?.lbs ?? 0);
+      editedAt['leftover:' + key] = ++editSeq;
+      delete edits[key];
+    } catch {
+      if (edits[key] !== checking) return;
+      edits[key] = { ...edit, checking: false, error: 'Could not check what was saved, so Finish stays held. Check again when you are back online.' };
     }
   }
 
@@ -453,6 +510,28 @@
   }
 
 </script>
+
+{#snippet carryInput(groupId: string, label: string, componentId?: string)}
+  {@const key = leftoverKey(groupId, componentId)}
+  {@const edit = edits[key]}
+  <input aria-label="{label} leftover ({unitLabel($units)})" type="number" step="0.01"
+    class="leftover-input" class:component-leftover={!!componentId}
+    disabled={dayLocked || (!!edit && !edit.error)}
+    value={toUnits(edit?.value ?? leftovers[key] ?? 0, $units).toFixed(2)}
+    onchange={(e) => {
+      const lbs = parseWeight(e.currentTarget.value, $units);
+      if (Number.isFinite(lbs)) updateLeftover(groupId, lbs, componentId);
+      else e.currentTarget.value = toUnits(edit?.value ?? leftovers[key] ?? 0, $units).toFixed(2);
+    }}
+    onwheel={(e) => e.currentTarget.blur()} />
+  {#if edit?.error}
+    <small role="alert">{edit.error} Plan uses the last saved amount.
+      <button onclick={() => updateLeftover(groupId, edit.value, componentId)}>Retry</button>
+      <button onclick={() => discardEdit(key)}>{edit.unknown ? 'Discard and check saved' : 'Discard'}</button>
+    </small>
+  {:else if edit?.checking}<small role="status">Checking the saved amount…</small>
+  {:else if edit}<small role="status">Saving…</small>{/if}
+{/snippet}
 
 <svelte:head><title>Roast plan · {formatProductionDate(productionDate)} · Bean Ledger</title></svelte:head>
 
@@ -508,7 +587,7 @@
         <button class="active-button" onclick={markAsActive}>Mark as Active</button>
       {/if}
       {#if dayStatus === 'active' || dayStatus === 'scheduled'}
-        <button class="finish-button" onclick={finishRoastDay} disabled={finishBlocked} title={shelfError ? 'Load the shelf bags first' : planError ? 'Load the roast plan first' : finishBlocked ? 'Still loading' : undefined}>Finish Roast Day</button>
+        <button class="finish-button" onclick={finishRoastDay} disabled={finishBlocked} title={shelfError ? 'Load the shelf bags first' : planError ? 'Load the roast plan first' : hasEdits ? 'Save or discard carryover edits first' : finishBlocked ? 'Still loading' : undefined}>Finish Roast Day</button>
       {/if}
       {#if dayLocked}
         <button class="active-button" onclick={reopenDay} disabled={reopening}>{reopening ? 'Reopening…' : 'Reopen Day'}</button>
@@ -581,10 +660,7 @@
               {:else}{group.label}<small>No orders</small>{/if}
             </th>
             <td role="cell"><span class="mobile-label" aria-hidden="true">Total</span>{formatWeight(calc.totalLbs, $units)}{#if shelfLbsByGroup[group.id]}<small class="shelf-note">−{formatWeight(shelfLbsByGroup[group.id], $units)} from shelf</small>{/if}</td>
-            <td role="cell"><span class="mobile-label" aria-hidden="true">Leftover</span><input aria-label="{group.label} leftover ({unitLabel($units)})" type="number" step="0.01" class="leftover-input" disabled={dayLocked}
-              value={toUnits(leftovers[group.id] ?? 0, $units).toFixed(2)}
-              onchange={(e) => { const lbs = parseWeight(e.currentTarget.value, $units); updateLeftover(group.id, isFinite(lbs) ? lbs : 0); }}
-              onwheel={(e) => e.currentTarget.blur()} /></td>
+            <td role="cell"><span class="mobile-label" aria-hidden="true">Leftover</span>{@render carryInput(group.id, group.label)}</td>
             <td role="cell" class="needed"><span class="mobile-label" aria-hidden="true">Needed</span>{calc.needed > 0 ? formatWeight(calc.needed, $units) : '—'}
               {#if calc.needed > 0 && calc.roastLossPct > 0 && calc.blendMethod !== 'post'}<small>green ({calc.roastLossPct}% loss)</small>{:else if calc.needed > 0 && calc.blendMethod === 'post'}<small>green, all components</small>{/if}
             </td>
@@ -604,10 +680,7 @@
             <tr role="row" class="component-row" class:idle={calc.totalLbs === 0 && component.extraBatches === 0} class:extra-row={component.extraBatches > 0}>
               <th role="rowheader" scope="row"><span class="branch" aria-hidden="true">{i === calc.components.length - 1 ? '└─' : '├─'}</span>{component.name} <small>{component.pct}%</small></th>
               <td role="cell"><span class="mobile-label" aria-hidden="true">Share</span>{calc.totalLbs > 0 ? formatWeight(component.share, $units) : '—'}</td>
-              <td role="cell"><span class="mobile-label" aria-hidden="true">Leftover</span><input aria-label="{group.label}: {component.name} leftover ({unitLabel($units)})" type="number" step="0.01" class="leftover-input component-leftover" disabled={dayLocked}
-                value={toUnits(leftovers[leftoverKey(group.id, component.id)] ?? 0, $units).toFixed(2)}
-                onchange={(e) => { const lbs = parseWeight(e.currentTarget.value, $units); updateLeftover(group.id, isFinite(lbs) ? lbs : 0, component.id); }}
-                onwheel={(e) => e.currentTarget.blur()} /></td>
+              <td role="cell"><span class="mobile-label" aria-hidden="true">Leftover</span>{@render carryInput(group.id, `${group.label}: ${component.name}`, component.id)}</td>
               <td role="cell" class:needed={component.needed > 0}><span class="mobile-label" aria-hidden="true">Needed</span>{component.needed > 0 ? formatWeight(component.needed, $units) : '—'}
                 {#if component.needed > 0 && component.roastLossPct !== calc.roastLossPct}<small>green ({component.roastLossPct}% loss)</small>{/if}</td>
               <td role="cell" class="predicted" class:has-extra={component.extraBatches > 0}><span class="mobile-label" aria-hidden="true">Pred. leftover</span>{calc.totalLbs > 0 || component.extraBatches > 0 ? formatWeight(component.predictedLeftover, $units) : '—'}
