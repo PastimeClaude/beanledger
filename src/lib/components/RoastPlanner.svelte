@@ -446,13 +446,21 @@
       return;
     }
     edits[key] = { ...edit, checking: true, error: '' };
+    // Read back the stored (proxied) value so the identity checks below hold.
+    const checking = edits[key];
     try {
       const res = await fetch(`/api/leftovers?date=${productionDate}`);
       const rows = res.ok ? await res.json() : null;
       if (!Array.isArray(rows)) throw new Error();
-      leftovers = Object.fromEntries(rows.map((l: { group_id: string; component_id?: string; lbs: number }) => [leftoverKey(l.group_id, l.component_id), Number(l.lbs)]));
+      // A newer edit to this field owns it now.
+      if (edits[key] !== checking) return;
+      // Only this field is reconciled. Other fields may have saved since
+      // this read started, so the older response must not touch them.
+      const row = rows.find((l: { group_id: string; component_id?: string | null }) => leftoverKey(l.group_id, l.component_id ?? undefined) === key);
+      leftovers[key] = Number(row?.lbs ?? 0);
       delete edits[key];
     } catch {
+      if (edits[key] !== checking) return;
       edits[key] = { ...edit, checking: false, error: 'Could not check what was saved, so Finish stays held. Check again when you are back online.' };
     }
   }

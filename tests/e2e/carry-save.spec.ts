@@ -32,15 +32,25 @@ test('group and component edits must save before completing',async ({page})=>{
   }
 });
 
-async function houseDay(page: import('@playwright/test').Page, date: string) {
+async function houseDay(page: import('@playwright/test').Page, date: string, other?: number) {
   const api = page.request;
   await api.post('/api/auth/login', { data: TEST_USER });
   await api.post('/api/production-days', { data: { production_date: date } });
   const group = await (await api.post('/api/groups', { data: { label: 'House', type: 'single_origin', batch_type: 'standard', roast_loss_pct: 15 } })).json();
   await api.post('/api/leftovers', { data: { group_id: group.id, lbs: 3, date } });
+  let otherGroup: { id: string } | undefined;
+  if (other !== undefined) {
+    otherGroup = await (await api.post('/api/groups', { data: { label: 'Other', type: 'single_origin', batch_type: 'standard', roast_loss_pct: 15 } })).json();
+    await api.post('/api/leftovers', { data: { group_id: otherGroup!.id, lbs: other, date } });
+  }
   await page.goto('/planner?date=' + date);
   await page.waitForLoadState('networkidle');
-  return { group, input: page.getByLabel('House leftover (lb)', { exact: true }), finish: page.locator('.finish-button') };
+  return {
+    group, otherGroup,
+    input: page.getByLabel('House leftover (lb)', { exact: true }),
+    otherInput: page.getByLabel('Other leftover (lb)', { exact: true }),
+    finish: page.locator('.finish-button')
+  };
 }
 
 test('a failed carryover edit can be discarded, which puts back the saved amount', async ({ page }) => {
@@ -113,4 +123,66 @@ test('if the saved amount cannot be read back, Finish stays held until a check s
   await page.getByRole('button', { name: 'Discard and check saved', exact: true }).click();
   await expect(input).toHaveValue('7.00');
   await expect(finish).toBeEnabled();
+});
+
+test('checking a lost save reconciles only that field, so a later save elsewhere survives', async ({ page }) => {
+  const date = '2026-10-15';
+  const { group, otherGroup, input, otherInput, finish } = await houseDay(page, date, 2);
+  await expect(otherInput).toHaveValue('2.00');
+  // House's 7 commits, but the browser never hears back.
+  await page.route('**/api/leftovers', async route => { await route.fetch(); await route.abort(); }, { times: 1 });
+  await input.fill('7'); await input.blur();
+  const discard = page.getByRole('button', { name: 'Discard and check saved', exact: true });
+  await expect(discard).toBeVisible();
+
+  // Hold the read-back. It is taken before Other changes, so it still says 2.
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => (release = resolve));
+  let captured = false;
+  await page.route('**/api/leftovers?*', async route => {
+    const response = await route.fetch();
+    captured = true;
+    await gate;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await discard.click();
+  await expect.poll(() => captured).toBe(true);
+
+  // Other saves 9 and succeeds while the read-back is held.
+  const saved = page.waitForResponse(r => r.url().endsWith('/api/leftovers') && r.request().method() === 'POST' && r.ok());
+  await otherInput.fill('9'); await otherInput.blur();
+  await saved;
+  await expect(otherInput).toHaveValue('9.00');
+
+  release();
+  await expect(input).toHaveValue('7.00');
+  await expect(discard).toHaveCount(0);
+  await expect(finish).toBeEnabled();
+  // The older response left Other alone.
+  await expect(otherInput).toHaveValue('9.00');
+  const stored = await (await page.request.get('/api/leftovers?date=' + date)).json();
+  expect(stored.find((r: { group_id: string }) => r.group_id === group.id).lbs).toBe(7);
+  expect(stored.find((r: { group_id: string }) => r.group_id === otherGroup!.id).lbs).toBe(9);
+  await page.reload();
+  await expect(input).toHaveValue('7.00');
+  await expect(otherInput).toHaveValue('9.00');
+});
+
+test('a field with no saved row reads back as zero', async ({ page }) => {
+  const api = page.request;
+  await api.post('/api/auth/login', { data: TEST_USER });
+  const date = '2026-10-16';
+  await api.post('/api/production-days', { data: { production_date: date } });
+  await api.post('/api/groups', { data: { label: 'Fresh', type: 'single_origin', batch_type: 'standard', roast_loss_pct: 15 } });
+  await page.goto('/planner?date=' + date);
+  await page.waitForLoadState('networkidle');
+  const input = page.getByLabel('Fresh leftover (lb)', { exact: true });
+  await expect(input).toHaveValue('0.00');
+  // The save never reaches the server, and the browser can't tell.
+  await page.route('**/api/leftovers', route => route.abort(), { times: 1 });
+  await input.fill('5'); await input.blur();
+  await page.getByRole('button', { name: 'Discard and check saved', exact: true }).click();
+  // Nothing is stored for Fresh, so the read-back has no row for it.
+  await expect(input).toHaveValue('0.00');
+  await expect(page.locator('.finish-button')).toBeEnabled();
 });
