@@ -100,6 +100,19 @@
   const planShown = $derived(planReady && !planError);
   let loadVersion = 0;
   let shelfVersion = 0;
+  // Each carryover or extra-batch edit takes the next number. A refresh
+  // notes the number when it starts, and any field edited after that keeps
+  // its value on screen: the refresh's read may predate the save.
+  let editSeq = 0;
+  const editedAt: Record<string, number> = {};
+  function keepNewerEdits(fresh: Record<string, number>, current: Record<string, number>, since: number, prefix: string) {
+    for (const [k, seq] of Object.entries(editedAt)) {
+      if (!k.startsWith(prefix) || seq <= since) continue;
+      const key = k.slice(prefix.length);
+      if (key in current) fresh[key] = current[key]; else delete fresh[key];
+    }
+    return fresh;
+  }
 
   onMount(() => { void loadData(); });
 
@@ -114,6 +127,7 @@
    */
   async function loadInputs() {
     const version = ++loadVersion;
+    const since = editSeq;
     planLoading = true;
     planError = '';
     try {
@@ -122,8 +136,8 @@
       groups = nextGroups;
       products = nextProducts;
       orders = nextOrders;
-      leftovers = Object.fromEntries(opening.map(l => [leftoverKey(l.group_id, l.component_id), l.lbs]));
-      extras = Object.fromEntries(batches.map(x => [leftoverKey(x.group_id, x.component_id || undefined), x.extra]));
+      leftovers = keepNewerEdits(Object.fromEntries(opening.map(l => [leftoverKey(l.group_id, l.component_id), l.lbs])), leftovers, since, 'leftover:');
+      extras = keepNewerEdits(Object.fromEntries(batches.map(x => [leftoverKey(x.group_id, x.component_id || undefined), x.extra])), extras, since, 'extra:');
       batchOverrides = batchSizeMap(overrides);
       planReady = true;
       importHistory?.refresh();
@@ -391,6 +405,7 @@
     const key = leftoverKey(groupId, componentId);
     const before = extras[key] ?? 0;
     const next = Math.max(0, Math.min(50, value));
+    editedAt['extra:' + key] = ++editSeq;
     extraError = '';
     extras = next ? { ...extras, [key]: next } : Object.fromEntries(Object.entries(extras).filter(([k]) => k !== key));
     const res = await fetch('/api/extra-batches', {
@@ -414,6 +429,7 @@
     const key = leftoverKey(groupId, componentId);
     const before = leftovers[key];
     leftovers[key] = value;
+    editedAt['leftover:' + key] = ++editSeq;
     leftoverError = '';
     const res = await fetch('/api/leftovers', {
       method: 'POST',

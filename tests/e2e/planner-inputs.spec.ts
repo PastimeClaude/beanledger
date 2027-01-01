@@ -177,3 +177,62 @@ test('a shelf body that arrives after a newer refresh is dropped', async ({ page
   await expect(finish).toBeEnabled();
   await expect(page.getByRole('status').filter({ hasText: 'Reading the shelf bags' })).toHaveCount(0);
 });
+
+test('a carryover saved while a refresh is reading keeps its value when the refresh lands', async ({ page }) => {
+  const refresh = await refreshablePlan(page, '2026-11-26');
+  const finish = page.locator('.finish-button');
+  const input = page.getByLabel('Refresh leftover (lb)', { exact: true });
+  await expect(input).toHaveValue('0.00');
+
+  // 1. The refresh reads leftovers (still 0 lb), and that reply is held.
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => (release = resolve));
+  let captured = false;
+  await page.route('**/api/leftovers?*', async route => {
+    const response = await route.fetch();
+    captured = true;
+    await gate;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await refresh();
+  await expect.poll(() => captured).toBe(true);
+  await expect(page.locator('.ledger')).toBeVisible();
+
+  // 2. 4 lb is entered and saved while the refresh waits.
+  const saved = page.waitForResponse(r => r.url().endsWith('/api/leftovers') && r.request().method() === 'POST' && r.ok());
+  await input.fill('4'); await input.blur();
+  await saved;
+
+  // 3. The older read lands. The saved 4 lb stands when Finish opens, and after reload.
+  release();
+  await expect(finish).toBeEnabled();
+  await expect(input).toHaveValue('4.00');
+  await page.reload();
+  await expect(input).toHaveValue('4.00');
+});
+
+test('an extra batch set while a refresh is reading keeps its value when the refresh lands', async ({ page }) => {
+  const refresh = await refreshablePlan(page, '2026-11-27');
+  const finish = page.locator('.finish-button');
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => (release = resolve));
+  let captured = false;
+  await page.route('**/api/extra-batches?*', async route => {
+    const response = await route.fetch();
+    captured = true;
+    await gate;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await refresh();
+  await expect.poll(() => captured).toBe(true);
+  const saved = page.waitForResponse(r => r.url().includes('/api/extra-batches') && r.request().method() === 'PUT' && r.ok());
+  await page.getByRole('button', { name: 'Add an extra batch of Refresh', exact: true }).click();
+  await saved;
+  release();
+  await expect(finish).toBeEnabled();
+  const stored = await (await page.request.get('/api/extra-batches?date=2026-11-27')).json();
+  expect(stored.map((x: { extra: number }) => x.extra)).toEqual([1]);
+  await expect(page.locator('.ledger')).toContainText('+1 extra');
+  await page.reload();
+  await expect(page.locator('.ledger')).toContainText('+1 extra');
+});
