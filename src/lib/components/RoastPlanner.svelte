@@ -410,34 +410,124 @@
 
   const extrasLocked = $derived(dayStatus === null || dayStatus === 'completed');
 
-  async function setExtra(groupId: string, value: number, componentId?: string) {
+  // One writer per field. A click while a write is out only records the
+  // count wanted, and the writer sends it once the earlier write settles, so
+  // replies can't land out of order. Fields stay independent.
+  const extraWanted: Record<string, number> = {};
+  // The count the server is known to hold, for rolling back a rejection.
+  const extraConfirmed: Record<string, number> = {};
+  const extraWriting: Record<string, boolean> = {};
+  // Fields whose last write may or may not have landed and couldn't be read
+  // back. They hold Finish until a check succeeds.
+  let extraUnknown = $state<Record<string, { groupId: string; componentId?: string }>>({});
+  const extrasUnsettled = $derived(extrasSaving > 0 || Object.keys(extraUnknown).length > 0);
+
+  function showExtra(key: string, n: number) {
+    extras = n ? { ...extras, [key]: n } : Object.fromEntries(Object.entries(extras).filter(([k]) => k !== key));
+  }
+
+  /** Read back one field's saved count. Returns null if the read fails. */
+  async function readExtra(groupId: string, componentId?: string): Promise<number | null> {
     const key = leftoverKey(groupId, componentId);
-    const before = extras[key] ?? 0;
+    const res = await fetch(`/api/extra-batches?date=${productionDate}`).catch(() => null);
+    const rows = res?.ok ? await res.json().catch(() => null) : null;
+    if (!Array.isArray(rows)) return null;
+    const row = rows.find((x: { group_id: string; component_id?: string | null }) => leftoverKey(x.group_id, x.component_id || undefined) === key);
+    return Number(row?.extra ?? 0);
+  }
+
+  function setExtra(groupId: string, value: number, componentId?: string) {
+    const key = leftoverKey(groupId, componentId);
     const next = Math.max(0, Math.min(50, value));
+    extraError = '';
+    // With no write out and nothing in doubt, what's on screen is what's saved.
+    if (!extraWriting[key] && !(key in extraUnknown)) extraConfirmed[key] = extras[key] ?? 0;
+    extraWanted[key] = next;
+    showExtra(key, next);
+    if (!extraWriting[key]) void writeExtra(groupId, componentId);
+  }
+
+  async function writeExtra(groupId: string, componentId?: string) {
+    const key = leftoverKey(groupId, componentId);
     const field = 'extra:' + key;
-    const put = (n: number) => (extras = n ? { ...extras, [key]: n } : Object.fromEntries(Object.entries(extras).filter(([k]) => k !== key)));
+    extraWriting[key] = true;
     beginWrite(field);
     extrasSaving++;
-    extraError = '';
-    put(next);
-    let res: Response | null;
+    // If the last outcome was in doubt, a rejection has to read back instead.
+    let known = !(key in extraUnknown);
+    delete extraUnknown[key];
+    let confirmed = extraConfirmed[key] ?? 0;
     try {
-      res = await fetch('/api/extra-batches', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ production_date: productionDate, group_id: groupId, component_id: componentId, extra: next })
-      });
-    } catch {
-      res = null;
+      while (true) {
+        const target = extraWanted[key];
+        let res: Response | null;
+        try {
+          res = await fetch('/api/extra-batches', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ production_date: productionDate, group_id: groupId, component_id: componentId, extra: target })
+          });
+        } catch {
+          res = null;
+        }
+        if (res?.ok) {
+          confirmed = target;
+          known = true;
+        } else if (res && res.status < 500) {
+          // A definite rejection: nothing was saved. Put back the saved count.
+          extraError = (await res.json().catch(() => ({}))).error || 'Could not save the extra batches.';
+          if (!known) {
+            const saved = await readExtra(groupId, componentId);
+            if (saved === null) {
+              extraUnknown[key] = { groupId, componentId };
+              break;
+            }
+            confirmed = saved;
+          }
+          extraWanted[key] = confirmed;
+          showExtra(key, confirmed);
+          if (res.status === 409) void loadData();
+          break;
+        } else {
+          // No response, or a server error: the save may have landed. Ask.
+          const saved = await readExtra(groupId, componentId);
+          if (saved === null) {
+            extraUnknown[key] = { groupId, componentId };
+            extraError = 'Could not tell whether the extra batches saved, so Finish stays held. Check again when you are back online.';
+            break;
+          }
+          confirmed = saved;
+          known = true;
+          if (extraWanted[key] === target) {
+            // Show what the server has. If it didn't take, say so.
+            extraWanted[key] = saved;
+            showExtra(key, saved);
+            if (saved !== target) extraError = 'Could not save the extra batches.';
+            break;
+          }
+        }
+        // A newer click came in while this write was out. Send that next.
+        if (extraWanted[key] === confirmed) break;
+      }
+    } finally {
+      extraConfirmed[key] = confirmed;
+      extraWriting[key] = false;
+      endWrite(field);
+      extrasSaving--;
     }
-    if (res?.ok) {
-      put(next);
-    } else {
-      put(before);
-      extraError = (res ? (await res.json().catch(() => ({}))).error : '') || 'Could not save the extra batches.';
-    }
-    endWrite(field);
-    extrasSaving--;
+  }
+
+  async function checkExtra(key: string) {
+    const f = extraUnknown[key];
+    if (!f) return;
+    const saved = await readExtra(f.groupId, f.componentId);
+    if (saved === null) return;
+    delete extraUnknown[key];
+    extraConfirmed[key] = saved;
+    extraWanted[key] = saved;
+    showExtra(key, saved);
+    editedAt['extra:' + key] = ++editSeq;
+    if (!Object.keys(extraUnknown).length) extraError = '';
   }
 
   // unknown: the save may or may not have landed (no response, or a server
@@ -446,7 +536,7 @@
   let edits = $state<Record<string, CarryEdit>>({});
   const hasEdits = $derived(Object.keys(edits).length > 0);
   /** Finish needs the latest plan inputs and shelf, both read successfully, and no unsaved carryover. */
-  const finishBlocked = $derived(unavailable || shelfPending || !!shelfError || hasEdits || extrasSaving > 0);
+  const finishBlocked = $derived(unavailable || shelfPending || !!shelfError || hasEdits || extrasUnsettled);
   let leftoverError = $state('');
 
   /**
@@ -615,7 +705,7 @@
         <button class="active-button" onclick={markAsActive}>Mark as Active</button>
       {/if}
       {#if dayStatus === 'active' || dayStatus === 'scheduled'}
-        <button class="finish-button" onclick={finishRoastDay} disabled={finishBlocked} title={shelfError ? 'Load the shelf bags first' : planError ? 'Load the roast plan first' : hasEdits ? 'Save or discard carryover edits first' : extrasSaving ? 'Saving extra batches' : finishBlocked ? 'Still loading' : undefined}>Finish Roast Day</button>
+        <button class="finish-button" onclick={finishRoastDay} disabled={finishBlocked} title={shelfError ? 'Load the shelf bags first' : planError ? 'Load the roast plan first' : hasEdits ? 'Save or discard carryover edits first' : extrasUnsettled ? 'Saving extra batches' : finishBlocked ? 'Still loading' : undefined}>Finish Roast Day</button>
       {/if}
       {#if dayLocked}
         <button class="active-button" onclick={reopenDay} disabled={reopening}>{reopening ? 'Reopening…' : 'Reopen Day'}</button>
@@ -666,7 +756,7 @@
     </div>
   </div>
 
-  {#if extraError}<p class="extra-error" role="alert">{extraError}</p>{/if}
+  {#if extraError}<p class="extra-error" role="alert">{extraError}{#if Object.keys(extraUnknown).length} <button onclick={() => Object.keys(extraUnknown).forEach(checkExtra)}>Check again</button>{/if}</p>{/if}
   {#if planShown}
   <div class="ledger-scroll" role="region" aria-label="Roast plan" tabindex="0">
     <!-- Explicit roles preserve table semantics when mobile CSS changes display. -->

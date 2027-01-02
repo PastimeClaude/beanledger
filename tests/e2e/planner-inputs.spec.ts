@@ -348,3 +348,118 @@ for (const name of ['carryover', 'extra'] as Field[]) {
     await f.old(page);
   });
 }
+
+async function savedExtras(page: import('@playwright/test').Page, date: string) {
+  const rows = await (await page.request.get('/api/extra-batches?date=' + date)).json();
+  return rows.reduce((n: number, x: { extra: number }) => n + x.extra, 0);
+}
+const addExtra = (page: import('@playwright/test').Page) => page.getByRole('button', { name: 'Add an extra batch of Refresh', exact: true }).click();
+const shownExtras = async (page: import('@playwright/test').Page) => {
+  const m = (await page.locator('.ledger').innerText()).match(/\+(\d+) extra/);
+  return m ? Number(m[1]) : 0;
+};
+
+test('an extra batch save whose response is lost is read back before Finish opens', async ({ page }) => {
+  const date = '2026-12-07';
+  await refreshablePlan(page, date);
+  const finish = page.locator('.finish-button');
+  // The PUT commits, then the browser never hears back.
+  let lost = false;
+  await page.route('**/api/extra-batches', async route => {
+    if (route.request().method() !== 'PUT' || lost) return route.fallback();
+    lost = true;
+    await route.fetch();
+    await route.abort();
+  });
+  await addExtra(page);
+  await expect.poll(() => lost).toBe(true);
+  await expect(finish).toBeEnabled();
+  expect(await shownExtras(page)).toBe(await savedExtras(page, date));
+  expect(await shownExtras(page)).toBe(1);
+});
+
+test('a server error on an extra batch save is read back too', async ({ page }) => {
+  const date = '2026-12-08';
+  await refreshablePlan(page, date);
+  let failed = false;
+  await page.route('**/api/extra-batches', async route => {
+    if (route.request().method() !== 'PUT' || failed) return route.fallback();
+    failed = true;
+    await route.fetch();
+    await route.fulfill({ status: 502, body: 'Bad gateway' });
+  });
+  await addExtra(page);
+  await expect(page.locator('.finish-button')).toBeEnabled();
+  expect(await shownExtras(page)).toBe(1);
+  expect(await savedExtras(page, date)).toBe(1);
+});
+
+test('a lost extra batch save that cannot be read back holds Finish until a check works', async ({ page }) => {
+  const date = '2026-12-09';
+  await refreshablePlan(page, date);
+  const finish = page.locator('.finish-button');
+  let lost = false;
+  await page.route('**/api/extra-batches', async route => {
+    if (route.request().method() !== 'PUT' || lost) return route.fallback();
+    lost = true;
+    await route.fetch();
+    await route.abort();
+  });
+  let readFails = true;
+  await page.route('**/api/extra-batches?*', route => (readFails ? route.abort() : route.fallback()));
+  await addExtra(page);
+  await expect(page.getByText('Could not tell whether the extra batches saved')).toBeVisible();
+  await expect(finish).toBeDisabled();
+  readFails = false;
+  await page.getByRole('button', { name: 'Check again', exact: true }).click();
+  await expect(finish).toBeEnabled();
+  expect(await shownExtras(page)).toBe(1);
+  expect(await savedExtras(page, date)).toBe(1);
+});
+
+test('two clicks on one extra batch field save in order, so a late reply cannot undo the second', async ({ page }) => {
+  const date = '2026-12-10';
+  await refreshablePlan(page, date);
+  const finish = page.locator('.finish-button');
+  // Hold the first PUT's reply after it commits. Let any later PUT through.
+  let release!: () => void;
+  const held = new Promise<void>(resolve => (release = resolve));
+  const puts: number[] = [];
+  await page.route('**/api/extra-batches', async route => {
+    if (route.request().method() !== 'PUT') return route.fallback();
+    puts.push(route.request().postDataJSON().extra);
+    if (puts.length > 1) return route.fallback();
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  });
+  await addExtra(page);
+  await expect.poll(() => puts.length).toBe(1);
+  await addExtra(page);
+  await expect(page.locator('.ledger')).toContainText('+2 extra');
+  // The second click waits for the first write, so Finish stays held.
+  await page.waitForTimeout(300);
+  expect(puts).toEqual([1]);
+  await expect(finish).toBeDisabled();
+
+  release();
+  await expect(finish).toBeEnabled();
+  expect(puts).toEqual([1, 2]);
+  expect(await shownExtras(page)).toBe(2);
+  expect(await savedExtras(page, date)).toBe(2);
+});
+
+test('an extra batch rejection rolls back to the saved count, even after earlier clicks saved', async ({ page }) => {
+  const date = '2026-12-11';
+  await refreshablePlan(page, date);
+  await addExtra(page);
+  await expect(page.locator('.finish-button')).toBeEnabled();
+  expect(await savedExtras(page, date)).toBe(1);
+  await page.route('**/api/extra-batches', route =>
+    route.request().method() === 'PUT' ? route.fulfill({ status: 400, json: { error: 'Rejected for the test' } }) : route.fallback());
+  await addExtra(page);
+  await expect(page.getByText('Rejected for the test')).toBeVisible();
+  await expect(page.locator('.finish-button')).toBeEnabled();
+  expect(await shownExtras(page)).toBe(1);
+  expect(await savedExtras(page, date)).toBe(1);
+});
