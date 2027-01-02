@@ -236,3 +236,115 @@ test('an extra batch set while a refresh is reading keeps its value when the ref
   await page.reload();
   await expect(page.locator('.ledger')).toContainText('+1 extra');
 });
+
+// A write that is already in flight when a refresh starts. The refresh's
+// read is taken before the write commits, so it carries the old value.
+type Field = 'carryover' | 'extra';
+const fields: Record<Field, {
+  write: string; read: string; method: string;
+  edit: (page: import('@playwright/test').Page) => Promise<void>;
+  shown: (page: import('@playwright/test').Page) => Promise<void>;
+  old: (page: import('@playwright/test').Page) => Promise<void>;
+}> = {
+  carryover: {
+    write: '**/api/leftovers', read: '**/api/leftovers?*', method: 'POST',
+    edit: async page => { const i = page.getByLabel('Refresh leftover (lb)', { exact: true }); await i.fill('4'); await i.blur(); },
+    shown: page => expect(page.getByLabel('Refresh leftover (lb)', { exact: true })).toHaveValue('4.00'),
+    old: page => expect(page.getByLabel('Refresh leftover (lb)', { exact: true })).toHaveValue('0.00')
+  },
+  extra: {
+    write: '**/api/extra-batches', read: '**/api/extra-batches?*', method: 'PUT',
+    edit: page => page.getByRole('button', { name: 'Add an extra batch of Refresh', exact: true }).click(),
+    shown: page => expect(page.locator('.ledger')).toContainText('+1 extra'),
+    old: page => expect(page.locator('.ledger')).not.toContainText('+1 extra')
+  }
+};
+
+function gate() {
+  let open!: () => void;
+  const opened = new Promise<void>(resolve => (open = resolve));
+  return { open, opened };
+}
+
+for (const name of ['carryover', 'extra'] as Field[]) {
+  for (const order of ['write settles first', 'old read lands first'] as const) {
+    test(`a ${name} write in flight when a refresh starts survives it (${order})`, async ({ page }) => {
+      const f = fields[name];
+      const date = `2026-12-${name === 'carryover' ? (order === 'write settles first' ? '01' : '02') : (order === 'write settles first' ? '03' : '04')}`;
+      const refresh = await refreshablePlan(page, date);
+      const finish = page.locator('.finish-button');
+      await f.old(page);
+
+      // 1. Hold the write before it reaches the server.
+      const write = gate();
+      let writeHeld = false;
+      // No { times: 1 } on a held route: Playwright continues a request whose
+      // one-shot handler is still waiting, which would let the write through.
+      await page.route(f.write, async route => {
+        if (route.request().method() !== f.method || writeHeld) return route.fallback();
+        writeHeld = true;
+        await write.opened;
+        await route.continue();
+      });
+      await f.edit(page);
+      await expect.poll(() => writeHeld).toBe(true);
+
+      // 2. Refresh. Its read runs now, before the write commits, and is held.
+      const read = gate();
+      let readTaken = false;
+      await page.route(f.read, async route => {
+        if (readTaken) return route.fallback();
+        const response = await route.fetch();
+        readTaken = true;
+        await read.opened;
+        await route.fulfill({ response });
+      });
+      await refresh();
+      await expect.poll(() => readTaken).toBe(true);
+
+      // 3. Settle the two in the order under test.
+      const saved = page.waitForResponse(r => r.url().includes(f.write.slice(3)) && r.request().method() === f.method && r.ok());
+      if (order === 'write settles first') {
+        write.open(); await saved;
+        read.open();
+      } else {
+        read.open();
+        await page.waitForTimeout(200);
+        write.open(); await saved;
+      }
+
+      // The value shown when Finish opens matches what was saved.
+      await expect(finish).toBeEnabled();
+      await f.shown(page);
+      await page.reload();
+      await f.shown(page);
+    });
+  }
+
+  test(`a rejected ${name} write during a refresh still rolls back`, async ({ page }) => {
+    const f = fields[name];
+    const refresh = await refreshablePlan(page, name === 'carryover' ? '2026-12-05' : '2026-12-06');
+    const finish = page.locator('.finish-button');
+    const write = gate();
+    let writeHeld = false;
+    await page.route(f.write, async route => {
+      if (route.request().method() !== f.method || writeHeld) return route.fallback();
+      writeHeld = true;
+      await write.opened;
+      await route.fulfill({ status: 400, json: { error: 'Rejected for the test' } });
+    });
+    await f.edit(page);
+    await expect.poll(() => writeHeld).toBe(true);
+    await refresh();
+    write.open();
+    await expect(page.getByText('Rejected for the test').first()).toBeVisible();
+    if (name === 'carryover') {
+      // A rejected carryover stays as a failed edit until it's discarded.
+      await page.getByRole('button', { name: /Discard/ }).first().click();
+    }
+    await expect(finish).toBeEnabled();
+    await f.old(page);
+    await page.reload();
+    await f.old(page);
+  });
+}

@@ -91,6 +91,7 @@
   /** Extra batches to roast ahead, keyed by leftoverKey(group, component). */
   let extras = $state<Record<string, number>>({});
   let extraError = $state('');
+  let extrasSaving = $state(0);
 
   let planLoading = $state(true);
   let planReady = $state(false);
@@ -100,15 +101,26 @@
   const planShown = $derived(planReady && !planError);
   let loadVersion = 0;
   let shelfVersion = 0;
-  // Each carryover or extra-batch edit takes the next number. A refresh
-  // notes the number when it starts, and any field edited after that keeps
-  // its value on screen: the refresh's read may predate the save.
+  // A refresh's read may predate a save, so it must not overwrite a field
+  // whose write is still in flight, or one whose write started or settled
+  // after the refresh began. Each write takes a number when it starts and
+  // another when it settles, and a refresh notes the number when it starts.
   let editSeq = 0;
   const editedAt: Record<string, number> = {};
+  const writesInFlight: Record<string, number> = {};
+  function beginWrite(field: string) {
+    writesInFlight[field] = (writesInFlight[field] ?? 0) + 1;
+    editedAt[field] = ++editSeq;
+  }
+  function endWrite(field: string) {
+    writesInFlight[field] = Math.max(0, (writesInFlight[field] ?? 0) - 1);
+    editedAt[field] = ++editSeq;
+  }
   function keepNewerEdits(fresh: Record<string, number>, current: Record<string, number>, since: number, prefix: string) {
-    for (const [k, seq] of Object.entries(editedAt)) {
-      if (!k.startsWith(prefix) || seq <= since) continue;
-      const key = k.slice(prefix.length);
+    for (const [field, seq] of Object.entries(editedAt)) {
+      if (!field.startsWith(prefix)) continue;
+      if (seq <= since && !writesInFlight[field]) continue;
+      const key = field.slice(prefix.length);
       if (key in current) fresh[key] = current[key]; else delete fresh[key];
     }
     return fresh;
@@ -402,18 +414,30 @@
     const key = leftoverKey(groupId, componentId);
     const before = extras[key] ?? 0;
     const next = Math.max(0, Math.min(50, value));
-    editedAt['extra:' + key] = ++editSeq;
+    const field = 'extra:' + key;
+    const put = (n: number) => (extras = n ? { ...extras, [key]: n } : Object.fromEntries(Object.entries(extras).filter(([k]) => k !== key)));
+    beginWrite(field);
+    extrasSaving++;
     extraError = '';
-    extras = next ? { ...extras, [key]: next } : Object.fromEntries(Object.entries(extras).filter(([k]) => k !== key));
-    const res = await fetch('/api/extra-batches', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ production_date: productionDate, group_id: groupId, component_id: componentId, extra: next })
-    });
-    if (!res.ok) {
-      extras = before ? { ...extras, [key]: before } : Object.fromEntries(Object.entries(extras).filter(([k]) => k !== key));
-      extraError = (await res.json().catch(() => ({}))).error || 'Could not save the extra batches.';
+    put(next);
+    let res: Response | null;
+    try {
+      res = await fetch('/api/extra-batches', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ production_date: productionDate, group_id: groupId, component_id: componentId, extra: next })
+      });
+    } catch {
+      res = null;
     }
+    if (res?.ok) {
+      put(next);
+    } else {
+      put(before);
+      extraError = (res ? (await res.json().catch(() => ({}))).error : '') || 'Could not save the extra batches.';
+    }
+    endWrite(field);
+    extrasSaving--;
   }
 
   // unknown: the save may or may not have landed (no response, or a server
@@ -422,7 +446,7 @@
   let edits = $state<Record<string, CarryEdit>>({});
   const hasEdits = $derived(Object.keys(edits).length > 0);
   /** Finish needs the latest plan inputs and shelf, both read successfully, and no unsaved carryover. */
-  const finishBlocked = $derived(unavailable || shelfPending || !!shelfError || hasEdits);
+  const finishBlocked = $derived(unavailable || shelfPending || !!shelfError || hasEdits || extrasSaving > 0);
   let leftoverError = $state('');
 
   /**
@@ -436,8 +460,9 @@
     // Serialize writes to this input. Other coffees can still save independently.
     if (edits[key] && !edits[key].error) return;
     edits[key] = { value, error: '' };
-    // A refresh that began before this edit keeps whatever this save decides.
-    editedAt['leftover:' + key] = ++editSeq;
+    // A refresh that starts or lands while this is in flight keeps whatever this save decides.
+    const field = 'leftover:' + key;
+    beginWrite(field);
     leftoverError = '';
     let res: Response | null;
     try {
@@ -452,9 +477,12 @@
     if (res?.ok) {
       leftovers[key] = value;
       delete edits[key];
+      endWrite(field);
       return;
     }
     const data = res ? await res.json().catch(() => ({})) : {};
+    // Settled either way. A 409 reload below starts after this, so it reads the server as is.
+    endWrite(field);
     if (res?.status === 409) {
       delete edits[key];
       leftoverError = data.error || 'This roast day is finished. Reopen it to change the carryover.';
@@ -587,7 +615,7 @@
         <button class="active-button" onclick={markAsActive}>Mark as Active</button>
       {/if}
       {#if dayStatus === 'active' || dayStatus === 'scheduled'}
-        <button class="finish-button" onclick={finishRoastDay} disabled={finishBlocked} title={shelfError ? 'Load the shelf bags first' : planError ? 'Load the roast plan first' : hasEdits ? 'Save or discard carryover edits first' : finishBlocked ? 'Still loading' : undefined}>Finish Roast Day</button>
+        <button class="finish-button" onclick={finishRoastDay} disabled={finishBlocked} title={shelfError ? 'Load the shelf bags first' : planError ? 'Load the roast plan first' : hasEdits ? 'Save or discard carryover edits first' : extrasSaving ? 'Saving extra batches' : finishBlocked ? 'Still loading' : undefined}>Finish Roast Day</button>
       {/if}
       {#if dayLocked}
         <button class="active-button" onclick={reopenDay} disabled={reopening}>{reopening ? 'Reopening…' : 'Reopen Day'}</button>
