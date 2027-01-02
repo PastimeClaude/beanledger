@@ -521,7 +521,9 @@
     const f = extraUnknown[key];
     if (!f) return;
     const saved = await readExtra(f.groupId, f.componentId);
-    if (saved === null) return;
+    // A newer click on this field cleared or replaced the doubt while the
+    // read was out. Its writer owns the field now, so drop this answer.
+    if (saved === null || extraUnknown[key] !== f) return;
     delete extraUnknown[key];
     extraConfirmed[key] = saved;
     extraWanted[key] = saved;
@@ -756,7 +758,12 @@
     </div>
   </div>
 
-  {#if extraError}<p class="extra-error" role="alert">{extraError}{#if Object.keys(extraUnknown).length} <button onclick={() => Object.keys(extraUnknown).forEach(checkExtra)}>Check again</button>{/if}</p>{/if}
+  {#if extraError || Object.keys(extraUnknown).length}
+    <p class="extra-error" role="alert">
+      {extraError || 'Some extra batch saves are still unconfirmed, so Finish stays held.'}
+      {#if Object.keys(extraUnknown).length}<button onclick={() => Object.keys(extraUnknown).forEach(checkExtra)}>Check again</button>{/if}
+    </p>
+  {/if}
   {#if planShown}
   <div class="ledger-scroll" role="region" aria-label="Roast plan" tabindex="0">
     <!-- Explicit roles preserve table semantics when mobile CSS changes display. -->

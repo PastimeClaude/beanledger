@@ -22,13 +22,18 @@ test('failed and malformed reads block calculations until a complete retry', asy
   }
 });
 
-async function refreshablePlan(page: import('@playwright/test').Page, date: string) {
+async function refreshablePlan(page: import('@playwright/test').Page, date: string, second = false) {
   const api = page.request;
   await api.post('/api/auth/login', { data: TEST_USER });
   await api.post('/api/production-days', { data: { production_date: date } });
   const group = await (await api.post('/api/groups', { data: { label: 'Refresh', type: 'single_origin', batch_type: 'standard', roast_loss_pct: 15 } })).json();
   const product = await (await api.post('/api/products', { data: { name: 'Refresh lb', lbs: 1, group_id: group.id } })).json();
   await api.post('/api/orders', { data: { product_id: product.id, qty: 6, production_date: date } });
+  if (second) {
+    const g2 = await (await api.post('/api/groups', { data: { label: 'Second', type: 'single_origin', batch_type: 'standard', roast_loss_pct: 15 } })).json();
+    const p2 = await (await api.post('/api/products', { data: { name: 'Second lb', lbs: 1, group_id: g2.id } })).json();
+    await api.post('/api/orders', { data: { product_id: p2.id, qty: 6, production_date: date } });
+  }
   await page.goto('/planner?date=' + date);
   await page.waitForLoadState('networkidle');
   await expect(page.locator('.ledger')).toBeVisible();
@@ -462,4 +467,83 @@ test('an extra batch rejection rolls back to the saved count, even after earlier
   await expect(page.locator('.finish-button')).toBeEnabled();
   expect(await shownExtras(page)).toBe(1);
   expect(await savedExtras(page, date)).toBe(1);
+});
+
+/** Leave Refresh's first extra batch save in doubt: it commits, the reply is lost and the read-back fails. */
+async function unknownExtra(page: import('@playwright/test').Page) {
+  let lost = false;
+  await page.route('**/api/extra-batches', async route => {
+    if (route.request().method() !== 'PUT' || lost) return route.fallback();
+    lost = true;
+    await route.fetch();
+    await route.abort();
+  });
+  let readFails = true;
+  await page.route('**/api/extra-batches?*', route => (readFails ? route.abort() : route.fallback()));
+  await addExtra(page);
+  await expect(page.getByRole('button', { name: 'Check again', exact: true })).toBeVisible();
+  readFails = false;
+}
+
+async function savedExtraFor(page: import('@playwright/test').Page, date: string, label: string) {
+  const groups = await (await page.request.get('/api/groups')).json();
+  const id = groups.find((g: { label: string }) => g.label === label).id;
+  const rows = await (await page.request.get('/api/extra-batches?date=' + date)).json();
+  return rows.filter((x: { group_id: string }) => x.group_id === id).reduce((n: number, x: { extra: number }) => n + x.extra, 0);
+}
+
+test('a manual check that lands after a newer save on the same field is dropped', async ({ page }) => {
+  const date = '2026-12-12';
+  await refreshablePlan(page, date);
+  const finish = page.locator('.finish-button');
+  await unknownExtra(page);
+
+  // Check again, holding its reply (which says one extra).
+  let release!: () => void;
+  const held = new Promise<void>(resolve => (release = resolve));
+  let captured = false;
+  await page.route('**/api/extra-batches?*', async route => {
+    if (captured) return route.fallback();
+    const response = await route.fetch();
+    captured = true;
+    await held;
+    await route.fulfill({ response });
+  });
+  await page.getByRole('button', { name: 'Check again', exact: true }).click();
+  await expect.poll(() => captured).toBe(true);
+
+  // A newer click saves two.
+  const saved = page.waitForResponse(r => r.url().endsWith('/api/extra-batches') && r.request().method() === 'PUT' && r.ok());
+  await addExtra(page);
+  await saved;
+  await expect(page.locator('.ledger')).toContainText('+2 extra');
+
+  release();
+  await page.waitForTimeout(300);
+  await expect(finish).toBeEnabled();
+  expect(await shownExtras(page)).toBe(2);
+  expect(await savedExtras(page, date)).toBe(2);
+});
+
+test('a save on another coffee keeps the unconfirmed extra batch alert and its Check again', async ({ page }) => {
+  const date = '2026-12-13';
+  await refreshablePlan(page, date, true);
+  const finish = page.locator('.finish-button');
+  await unknownExtra(page);
+
+  const saved = page.waitForResponse(r => r.url().endsWith('/api/extra-batches') && r.request().method() === 'PUT' && r.ok());
+  await page.getByRole('button', { name: 'Add an extra batch of Second', exact: true }).click();
+  await saved;
+  expect(await savedExtraFor(page, date, 'Second')).toBe(1);
+
+  // Refresh is still in doubt, so Finish waits and the way out stays on screen.
+  await expect(finish).toBeDisabled();
+  await expect(page.getByText('Some extra batch saves are still unconfirmed')).toBeVisible();
+  await page.getByRole('button', { name: 'Check again', exact: true }).click();
+  await expect(finish).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Check again', exact: true })).toHaveCount(0);
+  expect(await savedExtraFor(page, date, 'Refresh')).toBe(1);
+  expect(await savedExtraFor(page, date, 'Second')).toBe(1);
+  // Each coffee shows the one extra it saved.
+  expect((await page.locator('.ledger').innerText()).match(/\+1 extra/g)?.length).toBe(2);
 });
